@@ -15,6 +15,7 @@
 """Tests for centralized format handler."""
 
 import textwrap
+import warnings
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -368,6 +369,83 @@ class NonGeminiModelParsingTest(parameterized.TestCase):
       format_handler.FormatHandler(format_type="xml")
     with self.assertRaises(TypeError):
       format_handler.FormatHandler(format_type=123)  # type: ignore[arg-type]
+
+
+class FromResolverParamsNoneHandlingTest(parameterized.TestCase):
+
+  def test_none_format_handler_is_stripped_and_preserves_base_defaults(self):
+    handler, remaining = format_handler.FormatHandler.from_resolver_params(
+        resolver_params={
+            "format_handler": None,
+            "fuzzy_alignment_threshold": 0.8,
+        },
+        base_format_type=data.FormatType.YAML,
+        base_use_fences=False,
+        warn_on_legacy=False,
+    )
+
+    self.assertEqual(handler.format_type, data.FormatType.YAML)
+    self.assertIs(handler.use_fences, False)
+    self.assertEqual(remaining, {"fuzzy_alignment_threshold": 0.8})
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="fence_output",
+          key="fence_output",
+          attr="use_fences",
+          expected=False,
+      ),
+      dict(
+          testcase_name="format_type",
+          key="format_type",
+          attr="format_type",
+          expected=data.FormatType.YAML,
+      ),
+      dict(
+          testcase_name="strict_fences",
+          key="strict_fences",
+          attr="strict_fences",
+          expected=False,
+      ),
+      dict(
+          testcase_name="require_extractions_key",
+          key="require_extractions_key",
+          attr="use_wrapper",
+          expected=True,
+      ),
+      dict(
+          testcase_name="extraction_attributes_suffix",
+          key="extraction_attributes_suffix",
+          attr="attribute_suffix",
+          expected="_props",
+      ),
+      dict(
+          testcase_name="attribute_suffix",
+          key="attribute_suffix",
+          attr="attribute_suffix",
+          expected="_props",
+      ),
+  )
+  def test_none_legacy_key_is_stripped_without_overriding_defaults(
+      self, key, attr, expected
+  ):
+    with warnings.catch_warnings():
+      warnings.simplefilter("error", DeprecationWarning)
+      handler, remaining = format_handler.FormatHandler.from_resolver_params(
+          resolver_params={key: None, "fuzzy_alignment_threshold": 0.9},
+          base_format_type=data.FormatType.YAML,
+          base_use_fences=False,
+          base_attribute_suffix="_props",
+          base_use_wrapper=True,
+          warn_on_legacy=True,
+      )
+
+    actual = getattr(handler, attr)
+    if isinstance(expected, bool):
+      self.assertIs(actual, expected)
+    else:
+      self.assertEqual(actual, expected)
+    self.assertEqual(remaining, {"fuzzy_alignment_threshold": 0.9})
 
 
 if __name__ == "__main__":

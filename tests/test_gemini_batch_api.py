@@ -19,6 +19,7 @@ import enum
 import io
 import json
 import logging
+import os
 from unittest import mock
 
 from absl.testing import absltest
@@ -1023,6 +1024,7 @@ class EmptyAndPaddingTest(absltest.TestCase):
           schema_config=None,
           gen_config={},
           cfg=cfg,
+          project="test-project",
       )
       self.assertEqual(outs, ["only_one", ""])  # padded
 
@@ -1924,6 +1926,133 @@ class BatchCallerSchemaConfigTest(parameterized.TestCase):
         self.assertEqual(
             generation_config["responseMimeType"], "application/json"
         )
+
+
+class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
+
+  def test_unset_sentinel_is_falsy_and_skips_lifecycle(self):
+    cfg = gb.BatchConfig()
+    self.assertIs(cfg.enable_caching, gb._UNSET)
+    self.assertIs(cfg.retention_days, gb._UNSET)
+    self.assertFalse(cfg.enable_caching)
+    self.assertFalse(cfg.retention_days)
+
+    bucket = mock.create_autospec(gb.storage.Bucket, instance=True)
+    gb._ensure_bucket_lifecycle(bucket, gb._UNSET)
+    bucket.add_lifecycle_delete_rule.assert_not_called()
+    bucket.patch.assert_not_called()
+
+  def test_infer_batch_with_default_config_skips_cache_and_lifecycle(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+    mock_client.batches = mock.MagicMock()
+    mock_client.batches.create.return_value = create_mock_batch_job()
+    mock_client.batches.get.return_value = create_mock_batch_job()
+
+    with (
+        mock.patch.object(gb, "GCSBatchCache", autospec=True) as mock_cache_cls,
+        mock.patch.object(
+            gb, "_ensure_bucket_lifecycle", autospec=True
+        ) as mock_lifecycle,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      bucket = storage_cls.return_value.bucket.return_value
+      output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+      output_blob.name = f"output{gb._EXT_JSONL}"
+      output_blob.open.return_value.__enter__.return_value = io.StringIO(
+          _create_batch_response(0, {"extractions": []})
+      )
+      bucket.list_blobs.return_value = [output_blob]
+
+      outputs = gb.infer_batch(
+          mock_client,
+          "gemini-3.5-flash",
+          ["prompt"],
+          None,
+          {},
+          gb.BatchConfig(),
+          project="my-proj",
+          location="us-central1",
+      )
+
+    self.assertLen(outputs, 1)
+    mock_cache_cls.assert_not_called()
+    mock_lifecycle.assert_not_called()
+
+  @parameterized.named_parameters(
+      dict(testcase_name="none", project=None),
+      dict(testcase_name="empty", project=""),
+      dict(testcase_name="whitespace", project="   "),
+  )
+  def test_get_bucket_name_rejects_missing_or_blank_project(self, project):
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceConfigError, "Google Cloud project is required"
+    ):
+      gb._get_bucket_name(project, "us-central1")
+
+  def test_infer_batch_rejects_missing_project(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+
+    with (
+        mock.patch.dict(os.environ, {}, clear=True),
+        mock.patch.object(gb, "_submit_file", autospec=True) as mock_submit,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      mock_submit.side_effect = AssertionError("submitted without a project")
+      with self.assertRaisesRegex(
+          core_exceptions.InferenceConfigError,
+          "Google Cloud project is required",
+      ):
+        gb.infer_batch(
+            mock_client,
+            "gemini-3.5-flash",
+            ["prompt"],
+            None,
+            {},
+            gb.BatchConfig(enable_caching=False, retention_days=None),
+            project=None,
+            location="us-central1",
+        )
+      storage_cls.assert_not_called()
+
+  def test_infer_batch_forwards_project_to_extract_from_file(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+    mock_client.batches = mock.MagicMock()
+    mock_client.batches.get.return_value = create_mock_batch_job()
+
+    with (
+        mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLOUD_PROJECT": "wrong-env-project"},
+            clear=False,
+        ),
+        mock.patch.object(gb, "_submit_file", autospec=True) as mock_submit,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      mock_submit.return_value = create_mock_batch_job()
+      bucket = storage_cls.return_value.bucket.return_value
+      output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+      output_blob.name = f"output{gb._EXT_JSONL}"
+      output_blob.open.return_value.__enter__.return_value = io.StringIO(
+          _create_batch_response(0, {"extractions": []})
+      )
+      bucket.list_blobs.return_value = [output_blob]
+
+      outputs = gb.infer_batch(
+          mock_client,
+          "gemini-3.5-flash",
+          ["prompt"],
+          None,
+          {},
+          gb.BatchConfig(enable_caching=False, retention_days=None),
+          project="explicit-project",
+          location="us-central1",
+      )
+
+    self.assertLen(outputs, 1)
+    storage_cls.assert_called_once_with(project="explicit-project")
 
 
 if __name__ == "__main__":

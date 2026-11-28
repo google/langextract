@@ -35,7 +35,7 @@ import os
 import re
 import tempfile
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Literal, Protocol
 import uuid
 
 from absl import logging
@@ -54,17 +54,20 @@ _KEY_IDX = "idx-"
 _CACHE_PREFIX = "cache"
 
 
-class _UnsetType:
+class _Unset(enum.Enum):
   """Falsy sentinel distinguishing omitted BatchConfig fields from None."""
 
-  def __bool__(self) -> bool:
+  UNSET = 0
+
+  def __bool__(self) -> Literal[False]:
     return False
 
   def __repr__(self) -> str:
     return "_UNSET"
 
 
-_UNSET = _UnsetType()
+_UNSET = _Unset.UNSET
+
 # google-genai <3.0 uses httpx/httpcore; >=3.0 uses httpx2/httpcore2.
 _HTTPX_LOGGER_NAMES = ("httpx", "httpx2")
 _HTTP_TRANSPORT_LOGGER_NAMES = (
@@ -268,7 +271,7 @@ def _get_bucket_name(project: str | None, location: str) -> str:
 
 
 def _ensure_bucket_lifecycle(
-    bucket: storage.Bucket, retention_days: int | _UnsetType | None
+    bucket: storage.Bucket, retention_days: int | _Unset | None
 ) -> None:
   """Ensure bucket has a lifecycle rule to delete objects after retention_days.
 
@@ -278,9 +281,14 @@ def _ensure_bucket_lifecycle(
 
   Args:
     bucket: The GCS bucket to configure.
-    retention_days: Number of days to keep objects. If None, no rule is added.
+    retention_days: Number of days to keep objects. If None, unset, or <= 0, no
+      rule is added.
   """
-  if not retention_days or retention_days <= 0:
+  if (
+      retention_days is None
+      or isinstance(retention_days, _Unset)
+      or retention_days <= 0
+  ):
     return
 
   # Check if rule already exists

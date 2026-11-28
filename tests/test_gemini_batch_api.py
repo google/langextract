@@ -1984,7 +1984,7 @@ class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
       dict(testcase_name="empty", project=""),
       dict(testcase_name="whitespace", project="   "),
   )
-  def test_get_bucket_name_rejects_missing_project(self, project):
+  def test_get_bucket_name_rejects_missing_or_blank_project(self, project):
     with self.assertRaisesRegex(
         core_exceptions.InferenceConfigError, "Google Cloud project is required"
     ):

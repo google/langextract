@@ -184,7 +184,7 @@ class ProviderImportErrorTest(parameterized.TestCase):
     self.enter_context(mock.patch.object(providers, "_plugins_loaded", True))
     router.register_lazy(
         r"^missing_dep_model$",
-        target="langextract_test_missing_module:Provider",
+        target="langextract_test_missing_module:MissingDepProvider",
         priority=100,
     )
 
@@ -222,6 +222,11 @@ class ProviderImportErrorTest(parameterized.TestCase):
           testcase_name="explicit_provider_fence_output",
           config_kwargs={"provider": "missing_dep_model"},
           create_kwargs={"fence_output": False},
+      ),
+      dict(
+          testcase_name="explicit_provider_by_class_name",
+          config_kwargs={"provider": "MissingDepProvider"},
+          create_kwargs={},
       ),
   )
   def test_create_model_wraps_import_error(self, config_kwargs, create_kwargs):

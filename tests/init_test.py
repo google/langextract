@@ -14,6 +14,10 @@
 
 """Tests for the main package functions in __init__.py."""
 
+import importlib
+import pathlib
+import subprocess
+import sys
 import textwrap
 from unittest import mock
 import warnings
@@ -975,6 +979,7 @@ class AnnotationSuppressParseErrorsTest(absltest.TestCase):
           suppress_parse_errors=True,
       )
 
+      mock_logging.warning.assert_called()
       for call in mock_logging.warning.call_args_list:
         log_message = str(call)
         self.assertNotIn(sensitive_text, log_message)
@@ -1056,6 +1061,59 @@ class FetchUrlsOptInTest(absltest.TestCase):
       self._extract(fetch_urls=True)
     self.assertIs(cm.exception, sentinel)
     downloader.assert_called_once_with("http://example.com/doc")
+
+
+class PackageExportsTest(parameterized.TestCase):
+  """Tests for package __all__ exports and lazy submodule loading."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="providers",
+          package="langextract.providers",
+          lazy_submodules=("gemini", "openai", "ollama", "schemas"),
+      ),
+      dict(
+          testcase_name="core",
+          package="langextract.core",
+          lazy_submodules=(),
+      ),
+      dict(
+          testcase_name="compat",
+          package="langextract._compat",
+          lazy_submodules=("inference", "schema", "exceptions", "registry"),
+      ),
+  )
+  def test_all_exports_resolve_in_fresh_interpreter(
+      self, package, lazy_submodules
+  ):
+    script = textwrap.dedent(f"""\
+        import importlib
+        import sys
+
+        pkg = importlib.import_module({package!r})
+        for sub in {lazy_submodules!r}:
+          assert f"{package}.{{sub}}" not in sys.modules, sub
+        for name in pkg.__all__:
+          getattr(pkg, name)
+    """)
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="providers", package="langextract.providers"),
+      dict(testcase_name="compat", package="langextract._compat"),
+  )
+  def test_unknown_attribute_raises_attribute_error(self, package):
+    pkg = importlib.import_module(package)
+    with self.assertRaises(AttributeError):
+      getattr(pkg, "nonexistent_export_xyz")
 
 
 if __name__ == "__main__":

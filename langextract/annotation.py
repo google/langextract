@@ -187,6 +187,7 @@ class Annotator:
       format_handler: Optional FormatHandler for managing format-specific logic.
     """
     self._language_model = language_model
+    self._has_custom_format_handler = format_handler is not None
 
     if format_handler is None:
       format_handler = fh.FormatHandler(
@@ -205,6 +206,23 @@ class Annotator:
     logging.debug(
         "Annotator initialized with format_handler: %s", format_handler
     )
+
+  def _default_resolver(self) -> resolver_lib.Resolver:
+    """Builds a fallback Resolver matching this Annotator's format settings."""
+    handler = self._prompt_generator.format_handler
+    if not self._has_custom_format_handler and not handler.use_fences:
+      # Preserve lenient fence parsing for default Annotator() calls (which
+      # default fence_output=False) without overriding explicit FormatHandlers.
+      handler = fh.FormatHandler(
+          format_type=handler.format_type,
+          use_wrapper=handler.use_wrapper,
+          wrapper_key=handler.wrapper_key,
+          use_fences=True,
+          attribute_suffix=handler.attribute_suffix,
+          strict_fences=False,
+          allow_top_level_list=handler.allow_top_level_list,
+      )
+    return resolver_lib.Resolver(format_handler=handler)
 
   def annotate_documents(
       self,
@@ -255,7 +273,7 @@ class Annotator:
       ValueError: If there are no scored outputs during inference.
     """
     if resolver is None:
-      resolver = resolver_lib.Resolver(format_type=data.FormatType.YAML)
+      resolver = self._default_resolver()
 
     if extraction_passes == 1:
       yield from self._annotate_documents_single_pass(
@@ -581,9 +599,7 @@ class Annotator:
       Resolved annotations from text for document.
     """
     if resolver is None:
-      resolver = resolver_lib.Resolver(
-          format_type=data.FormatType.YAML,
-      )
+      resolver = self._default_resolver()
 
     start_time = time.time() if debug else None
 

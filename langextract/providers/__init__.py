@@ -22,6 +22,7 @@ management in build systems.
 from importlib import metadata
 import importlib
 import os
+import types
 
 from absl import logging
 
@@ -40,6 +41,8 @@ __all__ = [
     "load_plugins_once",
     "load_builtins_once",
 ]
+
+_LAZY_SUBMODULES = frozenset({"gemini", "openai", "ollama", "schemas"})
 
 # Track provider loading for lazy initialization
 _plugins_loaded = False  # pylint: disable=invalid-name
@@ -146,14 +149,8 @@ def _reset_for_testing() -> None:
   _builtins_loaded = False
 
 
-def __getattr__(name: str):
-  """Lazy loading for submodules."""
-  if name == "router":
-    return importlib.import_module("langextract.providers.router")
-  elif name == "schemas":
-    return importlib.import_module("langextract.providers.schemas")
-  elif name == "_plugins_loaded":
-    return _plugins_loaded
-  elif name == "_builtins_loaded":
-    return _builtins_loaded
+def __getattr__(name: str) -> types.ModuleType:
+  """Lazily import deferred provider submodules listed in _LAZY_SUBMODULES."""
+  if name in _LAZY_SUBMODULES:
+    return importlib.import_module(f"{__name__}.{name}")
   raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

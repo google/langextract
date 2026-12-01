@@ -20,7 +20,9 @@ Test helper classes also intentionally have few public methods.
 """
 # pylint: disable=no-name-in-module
 
+import importlib
 import re
+from unittest import mock
 
 from absl.testing import absltest
 
@@ -105,18 +107,6 @@ class RegistryTest(absltest.TestCase):
         "No provider registered for model_id='unknown-model'",
     ):
       router.resolve("unknown-model")
-
-  def test_caching(self):
-    """Test that resolve results are cached."""
-    # Use direct registration for test provider to avoid module path issues
-    router.register(r"^cached")(FakeProvider)
-
-    # First call
-    result1 = router.resolve("cached-model")
-    # Second call should return cached result
-    result2 = router.resolve("cached-model")
-
-    self.assertIs(result1, result2)
 
   def test_clear_registry(self):
     """Test clearing the router."""
@@ -273,6 +263,113 @@ class RegistryTest(absltest.TestCase):
       with self.subTest(model_id=model_id):
         provider_class = router.resolve(model_id)
         self.assertEqual(provider_class, TestHFProvider)
+
+
+class RouterCacheTest(absltest.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    router.clear()
+
+  def tearDown(self):
+    super().tearDown()
+    router.clear()
+
+  def test_repeated_resolve_is_served_from_cache(self):
+    router.register(r"^cached")(FakeProvider)
+
+    router.resolve("cached-model")
+    router.resolve("cached-model")
+
+    self.assertEqual(router.resolve.cache_info().hits, 1)
+
+  def test_resolve_sees_provider_registered_after_first_lookup(self):
+    router.register(r"^model", priority=0)(FakeProvider)
+    self.assertIs(router.resolve("model-v1"), FakeProvider)
+
+    router.register(r"^model", priority=10)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve("model-v1"), AnotherFakeProvider)
+
+  def test_resolve_provider_sees_provider_registered_after_first_lookup(self):
+    router.register(r"^unrelated-model")(FakeProvider)
+    # Matches FakeProvider by class name until an exact name is registered.
+    self.assertIs(router.resolve_provider("fake"), FakeProvider)
+
+    router.register(r"^fake$")(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("fake"), AnotherFakeProvider)
+
+  def test_duplicate_registration_keeps_cache(self):
+    # factory.create_model re-registers the built-ins on every call; that
+    # must not flush resolutions that are already cached.
+    router.register(r"^model")(FakeProvider)
+    router.resolve("model-v1")
+
+    router.register(r"^model")(FakeProvider)
+    router.resolve("model-v1")
+
+    self.assertEqual(router.resolve.cache_info().hits, 1)
+
+
+class ResolveProviderTest(absltest.TestCase):
+  """Tests for router.resolve_provider matching and error propagation."""
+
+  def setUp(self):
+    super().setUp()
+    router.clear()
+
+  def tearDown(self):
+    super().tearDown()
+    router.clear()
+
+  def test_class_name_match_propagates_import_error(self):
+    router.register_lazy(
+        r"^missing-model",
+        target="langextract_nonexistent_pkg.mod:MissingDepProvider",
+    )
+
+    with self.assertRaises(ModuleNotFoundError):
+      router.resolve_provider("MissingDepProvider")
+
+  def test_class_name_match_propagates_attribute_error(self):
+    router.register_lazy(
+        r"^missing-attr-model",
+        target="langextract.providers.router:MissingProviderClass",
+    )
+
+    with self.assertRaises(AttributeError):
+      router.resolve_provider("MissingProviderClass")
+
+  def test_class_name_match_skips_loading_unrelated_lazy_providers(self):
+    router.register_lazy(
+        r"^broken-model",
+        target="langextract_nonexistent_pkg.mod:BrokenLazyProvider",
+    )
+    router.register(r"^ok-model")(FakeProvider)
+
+    with mock.patch.object(
+        importlib, "import_module", autospec=True
+    ) as mock_import:
+      self.assertIs(router.resolve_provider("FakeProvider"), FakeProvider)
+
+    mock_import.assert_not_called()
+
+  def test_exact_and_case_insensitive_pattern_matching(self):
+    router.register(r"^My-Alias$", r"^My\.Dotted$")(FakeProvider)
+
+    self.assertIs(router.resolve_provider("My-Alias"), FakeProvider)
+    self.assertIs(router.resolve_provider("my-alias"), FakeProvider)
+    self.assertIs(router.resolve_provider("MY-ALIAS"), FakeProvider)
+    self.assertIs(router.resolve_provider("my.dotted"), FakeProvider)
+
+  def test_invalid_regex_and_empty_name_raise_config_error(self):
+    router.register(r"^ok-model")(FakeProvider)
+
+    with self.assertRaises(exceptions.InferenceConfigError):
+      router.resolve_provider("[invalid")
+    with self.assertRaises(exceptions.InferenceConfigError):
+      router.resolve_provider("")
 
 
 if __name__ == "__main__":

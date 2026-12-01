@@ -1478,6 +1478,19 @@ class AnnotatorDefaultResolverTest(parameterized.TestCase):
     )
     self._template = prompting.PromptTemplateStructured(description="Extract.")
 
+  def _run(self, annotator, text, output, use_documents=False, **kwargs):
+    self._model.infer.return_value = [
+        [types.ScoredOutput(score=1.0, output=output)]
+    ]
+    if use_documents:
+      (result,) = list(
+          annotator.annotate_documents(
+              [data.Document(text=text)], show_progress=False, **kwargs
+          )
+      )
+      return result
+    return annotator.annotate_text(text, show_progress=False, **kwargs)
+
   @parameterized.named_parameters(
       dict(testcase_name="annotate_text", use_documents=False),
       dict(testcase_name="annotate_documents", use_documents=True),
@@ -1485,38 +1498,31 @@ class AnnotatorDefaultResolverTest(parameterized.TestCase):
   def test_default_resolver_uses_annotator_format_without_deprecation_warning(
       self, use_documents
   ):
-    self._model.infer.return_value = [[
-        types.ScoredOutput(
-            score=1.0,
-            output='{"extractions": [{"person": "Alice"}]}',
-        )
-    ]]
     annotator = annotation.Annotator(
         language_model=self._model,
         prompt_template=self._template,
         format_type=data.FormatType.JSON,
+        attribute_suffix="_attrs",
         fence_output=False,
     )
 
     with warnings.catch_warnings(record=True) as caught:
       warnings.simplefilter("always")
-      if use_documents:
-        (result,) = list(
-            annotator.annotate_documents(
-                [data.Document(text="Alice arrived.")],
-                show_progress=False,
-            )
-        )
-      else:
-        result = annotator.annotate_text("Alice arrived.", show_progress=False)
+      result = self._run(
+          annotator,
+          "Alice arrived.",
+          '{"extractions": [{"person": "Alice", "person_attrs": {"role":'
+          ' "guest"}}]}',
+          use_documents=use_documents,
+      )
 
-    deprecation_warnings = [
-        w for w in caught if issubclass(w.category, DeprecationWarning)
-    ]
-    self.assertEmpty(deprecation_warnings)
+    self.assertEmpty(
+        [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    )
     self.assertLen(result.extractions, 1)
     self.assertEqual(result.extractions[0].extraction_class, "person")
     self.assertEqual(result.extractions[0].extraction_text, "Alice")
+    self.assertEqual(result.extractions[0].attributes, {"role": "guest"})
 
   @parameterized.named_parameters(
       dict(testcase_name="annotate_text", use_documents=False),
@@ -1529,68 +1535,53 @@ class AnnotatorDefaultResolverTest(parameterized.TestCase):
         wrapper_key="items",
         use_fences=False,
     )
-    self._model.infer.return_value = [[
-        types.ScoredOutput(
-            score=1.0,
-            output='{"items": [{"person": "Bob"}]}',
-        )
-    ]]
     annotator = annotation.Annotator(
         language_model=self._model,
         prompt_template=self._template,
         format_handler=handler,
     )
 
-    if use_documents:
-      (result,) = list(
-          annotator.annotate_documents(
-              [data.Document(text="Bob arrived.")],
-              show_progress=False,
-          )
-      )
-    else:
-      result = annotator.annotate_text("Bob arrived.", show_progress=False)
+    result = self._run(
+        annotator,
+        "Bob arrived.",
+        '{"items": [{"person": "Bob"}]}',
+        use_documents=use_documents,
+    )
 
     self.assertLen(result.extractions, 1)
     self.assertEqual(result.extractions[0].extraction_class, "person")
     self.assertEqual(result.extractions[0].extraction_text, "Bob")
 
   def test_default_annotator_accepts_fenced_yaml(self):
-    self._model.infer.return_value = [[
-        types.ScoredOutput(
-            score=1.0,
-            output="```yaml\nextractions:\n- person: Alice\n```",
-        )
-    ]]
     annotator = annotation.Annotator(
         language_model=self._model,
         prompt_template=self._template,
     )
 
-    result = annotator.annotate_text("Alice arrived.", show_progress=False)
+    result = self._run(
+        annotator,
+        "Alice arrived.",
+        "```yaml\nextractions:\n- person: Alice\n```",
+    )
 
     self.assertLen(result.extractions, 1)
     self.assertEqual(result.extractions[0].extraction_text, "Alice")
 
   def test_explicit_unfenced_format_handler_preserves_embedded_backticks(self):
+    class TrackingFormatHandler(fh.FormatHandler):
+
+      def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.parse_calls = 0
+
+      def parse_output(self, text, *, strict=None):
+        self.parse_calls += 1
+        return super().parse_output(text, strict=strict)
+
     snippet = "```python\nprint(1)\n```"
-    self._model.infer.return_value = [[
-        types.ScoredOutput(
-            score=1.0,
-            output=(
-                '{"extractions": [{"code": "```python\\nprint(1)\\n```",'
-                ' "code_attrs": {"lang": "python"}}]}'
-            ),
-        )
-    ]]
-
-    class CustomFormatHandler(fh.FormatHandler):
-      pass
-
-    handler = CustomFormatHandler(
+    handler = TrackingFormatHandler(
         format_type=data.FormatType.JSON,
         use_fences=False,
-        attribute_suffix="_attrs",
     )
     annotator = annotation.Annotator(
         language_model=self._model,
@@ -1598,20 +1589,17 @@ class AnnotatorDefaultResolverTest(parameterized.TestCase):
         format_handler=handler,
     )
 
-    self.assertIs(annotator._default_resolver().format_handler, handler)
-    result = annotator.annotate_text(f"Run {snippet} now.", show_progress=False)
+    result = self._run(
+        annotator,
+        f"Run {snippet} now.",
+        '{"extractions": [{"code": "```python\\nprint(1)\\n```"}]}',
+    )
 
+    self.assertEqual(handler.parse_calls, 1)
     self.assertLen(result.extractions, 1)
     self.assertEqual(result.extractions[0].extraction_text, snippet)
-    self.assertEqual(result.extractions[0].attributes, {"lang": "python"})
 
   def test_explicit_strict_fences_format_handler_rejects_unfenced_output(self):
-    self._model.infer.return_value = [[
-        types.ScoredOutput(
-            score=1.0,
-            output='{"extractions": [{"person": "Alice"}]}',
-        )
-    ]]
     handler = fh.FormatHandler(
         format_type=data.FormatType.JSON,
         use_fences=True,
@@ -1624,9 +1612,10 @@ class AnnotatorDefaultResolverTest(parameterized.TestCase):
     )
 
     with self.assertRaises(resolver_lib.ResolverParsingError):
-      annotator.annotate_text(
+      self._run(
+          annotator,
           "Alice arrived.",
-          show_progress=False,
+          '{"extractions": [{"person": "Alice"}]}',
           suppress_parse_errors=False,
       )
 

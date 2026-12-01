@@ -19,6 +19,7 @@ import inspect
 import textwrap
 from typing import Type
 from unittest import mock
+import warnings
 import weakref
 
 from absl.testing import absltest
@@ -30,6 +31,7 @@ from langextract import resolver as resolver_lib
 from langextract.core import base_model
 from langextract.core import data
 from langextract.core import exceptions
+from langextract.core import format_handler as fh
 from langextract.core import tokenizer
 from langextract.core import types
 from langextract.providers import gemini
@@ -1464,6 +1466,169 @@ class CrossChunkContextTest(absltest.TestCase):
     # Doc2's chunks should never contain Doc1 content
     self.assertNotIn("Doc1", doc2_chunk1_prompt)
     self.assertNotIn("Doc1", doc2_chunk2_prompt)
+
+
+class AnnotatorDefaultResolverTest(parameterized.TestCase):
+  """Tests that Annotator's default resolver uses its configured format."""
+
+  def setUp(self):
+    super().setUp()
+    self._model = mock.create_autospec(
+        base_model.BaseLanguageModel, instance=True
+    )
+    self._template = prompting.PromptTemplateStructured(description="Extract.")
+
+  @parameterized.named_parameters(
+      dict(testcase_name="annotate_text", use_documents=False),
+      dict(testcase_name="annotate_documents", use_documents=True),
+  )
+  def test_default_resolver_uses_annotator_format_without_deprecation_warning(
+      self, use_documents
+  ):
+    self._model.infer.return_value = [[
+        types.ScoredOutput(
+            score=1.0,
+            output='{"extractions": [{"person": "Alice"}]}',
+        )
+    ]]
+    annotator = annotation.Annotator(
+        language_model=self._model,
+        prompt_template=self._template,
+        format_type=data.FormatType.JSON,
+        fence_output=False,
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      if use_documents:
+        (result,) = list(
+            annotator.annotate_documents(
+                [data.Document(text="Alice arrived.")],
+                show_progress=False,
+            )
+        )
+      else:
+        result = annotator.annotate_text("Alice arrived.", show_progress=False)
+
+    deprecation_warnings = [
+        w for w in caught if issubclass(w.category, DeprecationWarning)
+    ]
+    self.assertEmpty(deprecation_warnings)
+    self.assertLen(result.extractions, 1)
+    self.assertEqual(result.extractions[0].extraction_class, "person")
+    self.assertEqual(result.extractions[0].extraction_text, "Alice")
+
+  @parameterized.named_parameters(
+      dict(testcase_name="annotate_text", use_documents=False),
+      dict(testcase_name="annotate_documents", use_documents=True),
+  )
+  def test_default_resolver_uses_custom_format_handler(self, use_documents):
+    handler = fh.FormatHandler(
+        format_type=data.FormatType.JSON,
+        use_wrapper=True,
+        wrapper_key="items",
+        use_fences=False,
+    )
+    self._model.infer.return_value = [[
+        types.ScoredOutput(
+            score=1.0,
+            output='{"items": [{"person": "Bob"}]}',
+        )
+    ]]
+    annotator = annotation.Annotator(
+        language_model=self._model,
+        prompt_template=self._template,
+        format_handler=handler,
+    )
+
+    if use_documents:
+      (result,) = list(
+          annotator.annotate_documents(
+              [data.Document(text="Bob arrived.")],
+              show_progress=False,
+          )
+      )
+    else:
+      result = annotator.annotate_text("Bob arrived.", show_progress=False)
+
+    self.assertLen(result.extractions, 1)
+    self.assertEqual(result.extractions[0].extraction_class, "person")
+    self.assertEqual(result.extractions[0].extraction_text, "Bob")
+
+  def test_default_annotator_accepts_fenced_yaml(self):
+    self._model.infer.return_value = [[
+        types.ScoredOutput(
+            score=1.0,
+            output="```yaml\nextractions:\n- person: Alice\n```",
+        )
+    ]]
+    annotator = annotation.Annotator(
+        language_model=self._model,
+        prompt_template=self._template,
+    )
+
+    result = annotator.annotate_text("Alice arrived.", show_progress=False)
+
+    self.assertLen(result.extractions, 1)
+    self.assertEqual(result.extractions[0].extraction_text, "Alice")
+
+  def test_explicit_unfenced_format_handler_preserves_embedded_backticks(self):
+    snippet = "```python\nprint(1)\n```"
+    self._model.infer.return_value = [[
+        types.ScoredOutput(
+            score=1.0,
+            output=(
+                '{"extractions": [{"code": "```python\\nprint(1)\\n```",'
+                ' "code_attrs": {"lang": "python"}}]}'
+            ),
+        )
+    ]]
+
+    class CustomFormatHandler(fh.FormatHandler):
+      pass
+
+    handler = CustomFormatHandler(
+        format_type=data.FormatType.JSON,
+        use_fences=False,
+        attribute_suffix="_attrs",
+    )
+    annotator = annotation.Annotator(
+        language_model=self._model,
+        prompt_template=self._template,
+        format_handler=handler,
+    )
+
+    self.assertIs(annotator._default_resolver().format_handler, handler)
+    result = annotator.annotate_text(f"Run {snippet} now.", show_progress=False)
+
+    self.assertLen(result.extractions, 1)
+    self.assertEqual(result.extractions[0].extraction_text, snippet)
+    self.assertEqual(result.extractions[0].attributes, {"lang": "python"})
+
+  def test_explicit_strict_fences_format_handler_rejects_unfenced_output(self):
+    self._model.infer.return_value = [[
+        types.ScoredOutput(
+            score=1.0,
+            output='{"extractions": [{"person": "Alice"}]}',
+        )
+    ]]
+    handler = fh.FormatHandler(
+        format_type=data.FormatType.JSON,
+        use_fences=True,
+        strict_fences=True,
+    )
+    annotator = annotation.Annotator(
+        language_model=self._model,
+        prompt_template=self._template,
+        format_handler=handler,
+    )
+
+    with self.assertRaises(resolver_lib.ResolverParsingError):
+      annotator.annotate_text(
+          "Alice arrived.",
+          show_progress=False,
+          suppress_parse_errors=False,
+      )
 
 
 if __name__ == "__main__":

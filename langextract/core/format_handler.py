@@ -393,11 +393,10 @@ class FormatHandler:
     """
     rp = dict(resolver_params or {})
 
-    if rp.get("format_handler") is not None:
-      handler = rp.pop("format_handler")
-      for k in list(rp.keys()):
-        if k in cls._LEGACY_FORMAT_KEYS:
-          rp.pop(k, None)
+    handler = rp.pop("format_handler", None)
+    if handler is not None:
+      for k in cls._LEGACY_FORMAT_KEYS:
+        rp.pop(k, None)
       return handler, rp
 
     kwargs = {
@@ -419,12 +418,13 @@ class FormatHandler:
 
     used_legacy = []
     for legacy_key, fh_key in mapping.items():
-      if legacy_key in rp and rp[legacy_key] is not None:
-        val = rp.pop(legacy_key)
-        if fh_key == "format_type":
-          val = _normalize_format_type(val)
-        kwargs[fh_key] = val
-        used_legacy.append(legacy_key)
+      val = rp.pop(legacy_key, None)
+      if val is None:
+        continue
+      if fh_key == "format_type":
+        val = _normalize_format_type(val)
+      kwargs[fh_key] = val
+      used_legacy.append(legacy_key)
 
     if warn_on_legacy and used_legacy:
       warnings.warn(

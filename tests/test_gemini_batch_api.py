@@ -19,6 +19,7 @@ import enum
 import io
 import json
 import logging
+import os
 from unittest import mock
 
 from absl.testing import absltest
@@ -898,6 +899,61 @@ class BatchParseItemTest(parameterized.TestCase):
 
     self.assertDictEqual(outputs, {0: "first", 1: "", 2: "third"})
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="truncated_json",
+          line='{"key": "idx-1", "response": {"text": "Patient Alice',
+          problem="not valid JSON",
+      ),
+      dict(
+          testcase_name="json_array",
+          line='["Patient Alice"]',
+          problem=r"not an object \(got list\)",
+      ),
+  )
+  def test_unusable_line_raises_without_its_text(self, line, problem):
+    outputs = {}
+
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceRuntimeError, problem
+    ) as raised:
+      gb._parse_batch_line(line, outputs, gb.BatchConfig())
+
+    self.assertEqual(raised.exception.provider, "Gemini")
+    self.assertNotIn("Patient Alice", str(raised.exception))
+    self.assertEmpty(outputs)
+
+  def test_invalid_json_line_error_keeps_the_decode_error(self):
+    with self.assertRaises(core_exceptions.InferenceRuntimeError) as raised:
+      gb._parse_batch_line('{"key": "idx-1", "resp', {}, gb.BatchConfig())
+
+    self.assertIsInstance(raised.exception.__cause__, json.JSONDecodeError)
+    self.assertIs(raised.exception.original, raised.exception.__cause__)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="truncated_json",
+          line='{"key": "idx-1", "response": {"text": "Patient Alice',
+          problem="not valid JSON",
+      ),
+      dict(
+          testcase_name="json_string",
+          line='"Patient Alice"',
+          problem="not an object (got str)",
+      ),
+  )
+  def test_ignored_unusable_line_is_logged_and_skipped(self, line, problem):
+    outputs = {0: "first"}
+    cfg = gb.BatchConfig(ignore_item_errors=True)
+
+    with self.assertLogs(level="WARNING") as logs:
+      gb._parse_batch_line(line, outputs, cfg)
+
+    self.assertDictEqual(outputs, {0: "first"})
+    self.assertLen(logs.output, 1)
+    self.assertIn(problem, logs.output[0])
+    self.assertNotIn("Patient Alice", logs.output[0])
+
 
 class BatchConfigValidationTest(parameterized.TestCase):
   """Test BatchConfig validation logic."""
@@ -968,6 +1024,7 @@ class EmptyAndPaddingTest(absltest.TestCase):
           schema_config=None,
           gen_config={},
           cfg=cfg,
+          project="test-project",
       )
       self.assertEqual(outs, ["only_one", ""])  # padded
 
@@ -1224,8 +1281,10 @@ class GCSBatchCachingTest(parameterized.TestCase):
 
     # Mock GCS cache: hit for "cached_prompt", miss for "new_prompt"
     # We mock _compute_hash to avoid dealing with complex hashing in test
-    with mock.patch.object(gb.GCSBatchCache, "_compute_hash") as mock_hash:
-      mock_hash.side_effect = lambda k: f"hash_{k['prompt']}"
+    with mock.patch.object(
+        gb.GCSBatchCache, "_compute_hash", autospec=True
+    ) as mock_hash:
+      mock_hash.side_effect = lambda _, k: f"hash_{k['prompt']}"
 
       # Pre-configure blobs
       blob_hit = mock.create_autospec(gb.storage.Blob, instance=True)
@@ -1710,6 +1769,290 @@ class BatchHttpLoggerSuppressionTest(parameterized.TestCase):
     )
 
     self.assertTrue(logger.disabled)
+
+
+class BatchCallerSchemaConfigTest(parameterized.TestCase):
+
+  def _make_batch_model(self, **extra_kwargs):
+    return gemini.GeminiLanguageModel(
+        model_id="gemini-3.5-flash",
+        vertexai=True,
+        project="p",
+        location="l",
+        batch={
+            "enabled": True,
+            "threshold": 1,
+            "enable_caching": False,
+            "retention_days": None,
+        },
+        **extra_kwargs,
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="response_json_schema_init",
+          init_kwargs={"response_json_schema": {"type": "object"}},
+          infer_kwargs={},
+          expected_schema_config={"response_json_schema": {"type": "object"}},
+      ),
+      dict(
+          testcase_name="response_schema_init",
+          init_kwargs={"response_schema": {"type": "object"}},
+          infer_kwargs={},
+          expected_schema_config={"response_schema": {"type": "object"}},
+      ),
+      dict(
+          testcase_name="response_mime_type_init",
+          init_kwargs={"response_mime_type": "text/plain"},
+          infer_kwargs={},
+          expected_schema_config={"response_mime_type": "text/plain"},
+      ),
+      dict(
+          testcase_name="per_call_infer_kwargs",
+          init_kwargs={},
+          infer_kwargs={
+              "response_json_schema": {"type": "object"},
+              "response_mime_type": "application/json",
+          },
+          expected_schema_config={
+              "response_json_schema": {"type": "object"},
+              "response_mime_type": "application/json",
+          },
+      ),
+  )
+  @mock.patch.object(genai, "Client", autospec=True)
+  @mock.patch.object(gb, "infer_batch", autospec=True, return_value=["{}"])
+  def test_forwards_caller_schema_kwargs_without_gemini_schema(
+      self,
+      mock_infer_batch,
+      mock_client_cls,
+      init_kwargs,
+      infer_kwargs,
+      expected_schema_config,
+  ):
+    mock_client_cls.return_value.vertexai = True
+    model = self._make_batch_model(**init_kwargs)
+
+    list(model.infer(["prompt"], **infer_kwargs))
+
+    mock_infer_batch.assert_called_once()
+    call_kwargs = mock_infer_batch.call_args.kwargs
+    self.assertEqual(call_kwargs["schema_config"], expected_schema_config)
+    for key in (
+        "response_mime_type",
+        "response_schema",
+        "response_json_schema",
+    ):
+      self.assertNotIn(key, call_kwargs["gen_config"])
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  @mock.patch.object(gb, "infer_batch", autospec=True, return_value=["{}"])
+  def test_no_schema_kwargs_keeps_schema_config_none(
+      self, mock_infer_batch, mock_client_cls
+  ):
+    mock_client_cls.return_value.vertexai = True
+    model = self._make_batch_model()
+
+    list(model.infer(["prompt"]))
+
+    mock_infer_batch.assert_called_once()
+    self.assertIsNone(mock_infer_batch.call_args.kwargs["schema_config"])
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  @mock.patch.object(gb, "infer_batch", autospec=True, return_value=["{}"])
+  def test_gemini_schema_takes_precedence_over_caller_kwargs(
+      self, mock_infer_batch, mock_client_cls
+  ):
+    mock_client_cls.return_value.vertexai = True
+    model = self._make_batch_model()
+    output_schema = {
+        "type": "object",
+        "properties": {
+            "extractions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"item": {"type": "string"}},
+                },
+            }
+        },
+        "required": ["extractions"],
+    }
+    model.apply_output_schema(output_schema)
+
+    list(model.infer(["prompt"], response_mime_type="text/plain"))
+
+    mock_infer_batch.assert_called_once()
+    call_kwargs = mock_infer_batch.call_args.kwargs
+    self.assertEqual(
+        call_kwargs["schema_config"],
+        {
+            "response_mime_type": "application/json",
+            "response_json_schema": output_schema,
+        },
+    )
+    self.assertNotIn("response_mime_type", call_kwargs["gen_config"])
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_caller_response_json_schema_reaches_batch_request(
+      self, mock_client_cls
+  ):
+    mock_client = mock_client_cls.return_value
+    mock_client.vertexai = True
+    caller_schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+    }
+    model = self._make_batch_model(response_json_schema=caller_schema)
+
+    with mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls:
+      bucket = storage_cls.return_value.bucket.return_value
+      output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+      output_blob.name = f"output{gb._EXT_JSONL}"
+      output_blob.open.return_value.__enter__.return_value = io.StringIO(
+          _create_batch_response(0, {"name": "Alice"})
+      )
+      bucket.list_blobs.return_value = [output_blob]
+      mock_client.batches.get.return_value = create_mock_batch_job()
+
+      with mock.patch.object(gb, "_submit_file", autospec=True) as mock_submit:
+        mock_submit.return_value = create_mock_batch_job()
+
+        list(model.infer(["test prompt"]))
+
+        request = mock_submit.call_args[0][2][0]
+        generation_config = request["generationConfig"]
+        self.assertEqual(generation_config["responseJsonSchema"], caller_schema)
+        self.assertEqual(
+            generation_config["responseMimeType"], "application/json"
+        )
+
+
+class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
+
+  def test_unset_sentinel_is_falsy_and_skips_lifecycle(self):
+    cfg = gb.BatchConfig()
+    self.assertIs(cfg.enable_caching, gb._UNSET)
+    self.assertIs(cfg.retention_days, gb._UNSET)
+    self.assertFalse(cfg.enable_caching)
+    self.assertFalse(cfg.retention_days)
+
+    bucket = mock.create_autospec(gb.storage.Bucket, instance=True)
+    gb._ensure_bucket_lifecycle(bucket, gb._UNSET)
+    bucket.add_lifecycle_delete_rule.assert_not_called()
+    bucket.patch.assert_not_called()
+
+  def test_infer_batch_with_default_config_skips_cache_and_lifecycle(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+    mock_client.batches = mock.MagicMock()
+    mock_client.batches.create.return_value = create_mock_batch_job()
+    mock_client.batches.get.return_value = create_mock_batch_job()
+
+    with (
+        mock.patch.object(gb, "GCSBatchCache", autospec=True) as mock_cache_cls,
+        mock.patch.object(
+            gb, "_ensure_bucket_lifecycle", autospec=True
+        ) as mock_lifecycle,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      bucket = storage_cls.return_value.bucket.return_value
+      output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+      output_blob.name = f"output{gb._EXT_JSONL}"
+      output_blob.open.return_value.__enter__.return_value = io.StringIO(
+          _create_batch_response(0, {"extractions": []})
+      )
+      bucket.list_blobs.return_value = [output_blob]
+
+      outputs = gb.infer_batch(
+          mock_client,
+          "gemini-3.5-flash",
+          ["prompt"],
+          None,
+          {},
+          gb.BatchConfig(),
+          project="my-proj",
+          location="us-central1",
+      )
+
+    self.assertLen(outputs, 1)
+    mock_cache_cls.assert_not_called()
+    mock_lifecycle.assert_not_called()
+
+  @parameterized.named_parameters(
+      dict(testcase_name="none", project=None),
+      dict(testcase_name="empty", project=""),
+      dict(testcase_name="whitespace", project="   "),
+  )
+  def test_get_bucket_name_rejects_missing_or_blank_project(self, project):
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceConfigError, "Google Cloud project is required"
+    ):
+      gb._get_bucket_name(project, "us-central1")
+
+  def test_infer_batch_rejects_missing_project(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+
+    with (
+        mock.patch.dict(os.environ, {}, clear=True),
+        mock.patch.object(gb, "_submit_file", autospec=True) as mock_submit,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      mock_submit.side_effect = AssertionError("submitted without a project")
+      with self.assertRaisesRegex(
+          core_exceptions.InferenceConfigError,
+          "Google Cloud project is required",
+      ):
+        gb.infer_batch(
+            mock_client,
+            "gemini-3.5-flash",
+            ["prompt"],
+            None,
+            {},
+            gb.BatchConfig(enable_caching=False, retention_days=None),
+            project=None,
+            location="us-central1",
+        )
+      storage_cls.assert_not_called()
+
+  def test_infer_batch_forwards_project_to_extract_from_file(self):
+    mock_client = mock.create_autospec(genai.Client, instance=True)
+    mock_client.vertexai = True
+    mock_client.batches = mock.MagicMock()
+    mock_client.batches.get.return_value = create_mock_batch_job()
+
+    with (
+        mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLOUD_PROJECT": "wrong-env-project"},
+            clear=False,
+        ),
+        mock.patch.object(gb, "_submit_file", autospec=True) as mock_submit,
+        mock.patch.object(gb.storage, "Client", autospec=True) as storage_cls,
+    ):
+      mock_submit.return_value = create_mock_batch_job()
+      bucket = storage_cls.return_value.bucket.return_value
+      output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+      output_blob.name = f"output{gb._EXT_JSONL}"
+      output_blob.open.return_value.__enter__.return_value = io.StringIO(
+          _create_batch_response(0, {"extractions": []})
+      )
+      bucket.list_blobs.return_value = [output_blob]
+
+      outputs = gb.infer_batch(
+          mock_client,
+          "gemini-3.5-flash",
+          ["prompt"],
+          None,
+          {},
+          gb.BatchConfig(enable_caching=False, retention_days=None),
+          project="explicit-project",
+          location="us-central1",
+      )
+
+    self.assertLen(outputs, 1)
+    storage_cls.assert_called_once_with(project="explicit-project")
 
 
 if __name__ == "__main__":

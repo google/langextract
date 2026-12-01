@@ -44,6 +44,7 @@ class _Entry:
   patterns: tuple[re.Pattern[str], ...]
   loader: typing.Callable[[], type[base_model.BaseLanguageModel]]
   priority: int
+  class_name: str
 
 
 _entries: list[_Entry] = []
@@ -58,6 +59,7 @@ def _add_entry(
     patterns: tuple[re.Pattern[str], ...],
     loader: typing.Callable[[], type[base_model.BaseLanguageModel]],
     priority: int,
+    class_name: str,
 ) -> None:
   """Add an entry to the registry with deduplication."""
   key = (provider_id, tuple(p.pattern for p in patterns), priority)
@@ -71,7 +73,17 @@ def _add_entry(
     )
     return
   _entry_keys.add(key)
-  _entries.append(_Entry(patterns=patterns, loader=loader, priority=priority))
+  _entries.append(
+      _Entry(
+          patterns=patterns,
+          loader=loader,
+          priority=priority,
+          class_name=class_name,
+      )
+  )
+  # A new entry can take over an ID or name whose lookup is already cached.
+  resolve.cache_clear()
+  resolve_provider.cache_clear()
   logging.debug(
       "Registered provider %s with patterns %s at priority %d",
       provider_id,
@@ -97,11 +109,13 @@ def register_lazy(
     module = importlib.import_module(module_path)
     return getattr(module, class_name)
 
+  _, sep, class_name = target.rpartition(":")
   _add_entry(
       provider_id=target,
       patterns=compiled,
       loader=_loader,
       priority=priority,
+      class_name=class_name if sep else "",
   )
 
 
@@ -129,6 +143,7 @@ def register(
         patterns=compiled,
         loader=_loader,
         priority=priority,
+        class_name=cls.__name__,
     )
     return cls
 
@@ -146,7 +161,7 @@ def resolve(model_id: str) -> type[base_model.BaseLanguageModel]:
     The provider class that handles this model ID.
 
   Raises:
-    ValueError: If no provider is registered for the model ID.
+    InferenceConfigError: If no provider is registered for the model ID.
   """
   # Providers should be loaded by the caller (e.g., factory.create_model)
   # Router doesn't load providers to avoid circular dependencies
@@ -170,7 +185,8 @@ def resolve(model_id: str) -> type[base_model.BaseLanguageModel]:
 def resolve_provider(provider_name: str) -> type[base_model.BaseLanguageModel]:
   """Resolve a provider name to a provider class.
 
-  This allows explicit provider selection by name or class name.
+  Matches in precedence order: exact anchored pattern, case-insensitive
+  class-name substring, then case-insensitive anchored pattern.
 
   Args:
     provider_name: The provider name (e.g., "gemini", "openai") or
@@ -180,33 +196,30 @@ def resolve_provider(provider_name: str) -> type[base_model.BaseLanguageModel]:
     The provider class.
 
   Raises:
-    ValueError: If no provider matches the name.
+    InferenceConfigError: If no provider matches the name.
+    ImportError: If a matched lazy provider's module cannot be imported.
+    AttributeError: If a matched lazy provider's target class is missing.
   """
   # Providers should be loaded by the caller (e.g., factory.create_model)
   # Router doesn't load providers to avoid circular dependencies
 
+  exact_patterns = (f"^{re.escape(provider_name)}$", f"^{provider_name}$")
   for entry in _entries:
     for pattern in entry.patterns:
-      if pattern.pattern == f"^{re.escape(provider_name)}$":
+      if pattern.pattern in exact_patterns:
         return entry.loader()
 
-  for entry in _entries:
-    try:
-      provider_class = entry.loader()
-      class_name = provider_class.__name__
-      if provider_name.lower() in class_name.lower():
-        return provider_class
-    except (ImportError, AttributeError):
-      continue
-
-  try:
-    pattern = re.compile(f"^{provider_name}$", re.IGNORECASE)
+  provider_name_lower = provider_name.lower()
+  if provider_name_lower:
     for entry in _entries:
-      for entry_pattern in entry.patterns:
-        if pattern.pattern == entry_pattern.pattern:
-          return entry.loader()
-  except re.error:
-    pass
+      if provider_name_lower in entry.class_name.lower():
+        return entry.loader()
+
+  exact_patterns_lower = tuple(p.lower() for p in exact_patterns)
+  for entry in _entries:
+    for pattern in entry.patterns:
+      if pattern.pattern.lower() in exact_patterns_lower:
+        return entry.loader()
 
   raise exceptions.InferenceConfigError(
       f"No provider found matching: {provider_name!r}. "

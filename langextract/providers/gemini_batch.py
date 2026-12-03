@@ -663,9 +663,19 @@ def _extract_text(resp: _TextResponse | dict[str, Any] | None) -> str | None:
   if not isinstance(resp, dict):
     return None
 
-  # Vertex AI format: {"candidates": [{"content": {"parts": [{"text": "..."}]}}]}
-  text = _safe_get_nested(resp, "candidates", 0, "content", "parts", 0, "text")
-  return text if isinstance(text, str) else None
+  parts = _safe_get_nested(resp, "candidates", 0, "content", "parts")
+  if not isinstance(parts, list):
+    return None
+
+  # Match the SDK's response.text assembly for raw Vertex batch responses.
+  text_parts = []
+  for part in parts:
+    if not isinstance(part, dict) or part.get("thought") is True:
+      continue
+    text = part.get("text")
+    if isinstance(text, str):
+      text_parts.append(text)
+  return "".join(text_parts) if text_parts else None
 
 
 def _no_text_block_diagnostic(resp: Any) -> str | None:

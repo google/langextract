@@ -151,7 +151,7 @@ def save_annotated_documents(
     # A progress-bar cleanup failure must not mask the original failure.
     try:
       progress_bar.close()
-    except Exception:
+    except BaseException:
       pass
     raise
   else:

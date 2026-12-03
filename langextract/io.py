@@ -21,6 +21,7 @@ import ipaddress
 import json
 import os
 import pathlib
+import tempfile
 from typing import Any, Iterator
 from urllib import parse as urlparse
 
@@ -122,8 +123,21 @@ def save_annotated_documents(
       output_path=str(output_file), disable=not show_progress
   )
 
+  # Stream to a temp file in the destination directory and replace the
+  # destination only once the whole save succeeds, so a failed save
+  # (empty iterator or an error mid-stream) leaves an existing export
+  # untouched instead of truncating or partially overwriting it.
+  temp_file = None
   try:
-    with open(output_file, 'w', encoding='utf-8') as f:
+    with tempfile.NamedTemporaryFile(
+        mode='w',
+        encoding='utf-8',
+        dir=output_dir,
+        prefix=f'.{output_name}.',
+        suffix='.tmp',
+        delete=False,
+    ) as f:
+      temp_file = pathlib.Path(f.name)
       for adoc in annotated_documents:
         if not adoc.document_id:
           continue
@@ -133,11 +147,16 @@ def save_annotated_documents(
         has_data = True
         doc_count += 1
         progress_bar.update(1)
+
+    if not has_data:
+      raise InvalidDatasetError(f'No documents to save in: {output_file}')
+
+    os.replace(temp_file, output_file)
+    temp_file = None
   finally:
     progress_bar.close()
-
-  if not has_data:
-    raise InvalidDatasetError(f'No documents to save in: {output_file}')
+    if temp_file is not None:
+      temp_file.unlink(missing_ok=True)
 
   if show_progress:
     progress.print_save_complete(doc_count, str(output_file))

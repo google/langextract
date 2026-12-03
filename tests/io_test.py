@@ -69,6 +69,75 @@ class IoTest(unittest.TestCase):
     self.assertTrue(tracker.closed)
     self.assertEqual(tracker.updates, [1])
 
+  def test_save_annotated_documents_empty_iterator_preserves_existing_file(
+      self,
+  ):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      original_bytes = output_file.read_bytes()
+
+      with self.assertRaisesRegex(io.InvalidDatasetError, 'No documents'):
+        io.save_annotated_documents(
+            iter([]),
+            output_dir=pathlib.Path(tmpdir),
+            show_progress=False,
+        )
+
+      self.assertEqual(output_file.read_bytes(), original_bytes)
+      self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+  def test_save_annotated_documents_generator_error_preserves_existing_file(
+      self,
+  ):
+    def annotated_documents():
+      yield data.AnnotatedDocument(
+          document_id='doc-1', text='hello', extractions=[]
+      )
+      raise RuntimeError('boom')
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      original_bytes = output_file.read_bytes()
+
+      with self.assertRaisesRegex(RuntimeError, 'boom'):
+        io.save_annotated_documents(
+            annotated_documents(),
+            output_dir=pathlib.Path(tmpdir),
+            show_progress=False,
+        )
+
+      self.assertEqual(output_file.read_bytes(), original_bytes)
+      self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+  def test_save_annotated_documents_success_replaces_existing_file(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      _save_annotated_document(tmpdir, 'doc-2', 'world')
+
+      saved = list(
+          io.load_annotated_documents_jsonl(output_file, show_progress=False)
+      )
+
+      self.assertEqual(len(saved), 1)
+      self.assertEqual(saved[0].document_id, 'doc-2')
+      self.assertEqual(saved[0].text, 'world')
+      self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+
+def _save_annotated_document(output_dir, document_id, text):
+  io.save_annotated_documents(
+      iter([
+          data.AnnotatedDocument(
+              document_id=document_id, text=text, extractions=[]
+          )
+      ]),
+      output_dir=pathlib.Path(output_dir),
+      show_progress=False,
+  )
+
   def test_download_text_from_url_closes_progress_bar_on_stream_error(self):
     tracker = _ClosingTracker()
     response = mock.MagicMock()

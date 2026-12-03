@@ -355,6 +355,11 @@ class IsUrlTest(absltest.TestCase):
     self.assertFalse(io.is_url("www.example.com"))
     self.assertFalse(io.is_url("ftp://example.com"))
 
+  def test_invalid_urls_with_malformed_ports(self):
+    """Test that URLs with invalid ports are rejected."""
+    self.assertFalse(io.is_url("https://example.com:bad"))
+    self.assertFalse(io.is_url("https://example.com:99999"))
+
 
 class DocumentWithAdditionalContextTest(absltest.TestCase):
   """Tests for Document.with_additional_context()."""

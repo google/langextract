@@ -13,13 +13,13 @@
 # limitations under the License.
 
 [build-system]
-requires = ["setuptools>=67.0.0", "wheel"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 
 [project]
 name = "langextract"
-version = "1.7.1"
+version = "1.7.2"
 description = "LangExtract: A library for extracting structured data from language models"
 readme = "README.md"
 requires-python = ">=3.10"

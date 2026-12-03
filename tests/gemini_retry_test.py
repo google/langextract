@@ -14,19 +14,49 @@
 
 """Tests for Gemini provider retry logic on transient errors."""
 
+import importlib
 import time
+import types
 from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from google import genai
 from google.genai import errors as genai_errors
-import httpx
 
 import langextract as lx
 from langextract.core import data
 from langextract.core import exceptions
 from langextract.providers import gemini
+
+# google-genai <3.0 depends on httpx; >=3.0 depends on httpx2.
+try:
+  import httpx2 as httpx_mod
+except ImportError:
+  import httpx as httpx_mod
+
+
+def _make_fake_httpx_module():
+  """Build an isolated fake transport module with distinct exception types."""
+
+  class FakeTimeoutException(Exception):
+    pass
+
+  class FakeNetworkError(Exception):
+    pass
+
+  class FakeRemoteProtocolError(Exception):
+    pass
+
+  class FakeProxyError(Exception):
+    pass
+
+  return types.SimpleNamespace(
+      TimeoutException=FakeTimeoutException,
+      NetworkError=FakeNetworkError,
+      RemoteProtocolError=FakeRemoteProtocolError,
+      ProxyError=FakeProxyError,
+  )
 
 
 def _make_response(text: str):
@@ -159,15 +189,23 @@ class TestGeminiRetryableErrors(_MockClientTest):
   @parameterized.named_parameters(
       dict(
           testcase_name='connect_error',
-          error=httpx.ConnectError('refused'),
+          error=httpx_mod.ConnectError('refused'),
       ),
       dict(
           testcase_name='read_error',
-          error=httpx.ReadError('read failed'),
+          error=httpx_mod.ReadError('read failed'),
       ),
       dict(
           testcase_name='connect_timeout',
-          error=httpx.ConnectTimeout('connect timeout'),
+          error=httpx_mod.ConnectTimeout('connect timeout'),
+      ),
+      dict(
+          testcase_name='remote_protocol',
+          error=httpx_mod.RemoteProtocolError('server disconnected'),
+      ),
+      dict(
+          testcase_name='proxy_error',
+          error=httpx_mod.ProxyError('proxy failed'),
       ),
   )
   def test_httpx_transport_errors_are_retryable(self, error):
@@ -177,15 +215,48 @@ class TestGeminiRetryableErrors(_MockClientTest):
       # Client/config bugs: retrying cannot fix them.
       dict(
           testcase_name='local_protocol',
-          error=httpx.LocalProtocolError('bad header'),
+          error=httpx_mod.LocalProtocolError('bad header'),
       ),
       dict(
           testcase_name='unsupported_protocol',
-          error=httpx.UnsupportedProtocol('ftp unsupported'),
+          error=httpx_mod.UnsupportedProtocol('ftp unsupported'),
       ),
   )
   def test_httpx_client_bugs_are_not_retryable(self, error):
     self.assertFalse(self.model._is_retryable_error(error))
+
+
+class TestGeminiHttpxTransportResolution(_MockClientTest):
+  """Resolution across httpx (google-genai <3.0) and httpx2 (>=3.0)."""
+
+  def setUp(self):
+    super().setUp()
+    self.model = _build_model()
+    self.mock_import = self.enter_context(
+        mock.patch.object(importlib, 'import_module', autospec=True)
+    )
+
+  def test_falls_back_to_httpx2_when_httpx_missing(self):
+    fake_httpx2 = _make_fake_httpx_module()
+    self.mock_import.side_effect = [ImportError('no httpx'), fake_httpx2]
+
+    self.assertTrue(
+        self.model._is_retryable_error(fake_httpx2.NetworkError('reset'))
+    )
+
+  def test_checks_httpx2_when_httpx_also_installed(self):
+    fake_httpx = _make_fake_httpx_module()
+    fake_httpx2 = _make_fake_httpx_module()
+    self.mock_import.side_effect = [fake_httpx, fake_httpx2]
+
+    self.assertTrue(
+        self.model._is_retryable_error(fake_httpx2.NetworkError('reset'))
+    )
+
+  def test_missing_httpx_modules_still_retries_stdlib_errors(self):
+    self.mock_import.side_effect = ImportError('no httpx transport')
+
+    self.assertTrue(self.model._is_retryable_error(ConnectionError('reset')))
 
 
 class TestGeminiRetryLogic(_MockClientTest):
@@ -195,7 +266,7 @@ class TestGeminiRetryLogic(_MockClientTest):
       dict(testcase_name='503', message='503 The model is overloaded'),
       dict(testcase_name='429', message='429 Rate limit exceeded'),
   )
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_retry_then_success(self, mock_sleep, message):
     model = _build_model(max_retries=3, retry_delay=1.0)
     self.mock_client.models.generate_content.side_effect = [
@@ -209,7 +280,7 @@ class TestGeminiRetryLogic(_MockClientTest):
     self.assertEqual(self.mock_client.models.generate_content.call_count, 2)
     mock_sleep.assert_called_once()
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_retry_multiple_times_before_success(self, mock_sleep):
     model = _build_model(max_retries=3, retry_delay=1.0, max_retry_delay=16.0)
     self.mock_client.models.generate_content.side_effect = [
@@ -224,7 +295,7 @@ class TestGeminiRetryLogic(_MockClientTest):
     self.assertEqual(self.mock_client.models.generate_content.call_count, 4)
     self.assertEqual(mock_sleep.call_count, 3)
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_exponential_backoff_is_jittered(self, mock_sleep):
     """Each sleep is delay * uniform(0.5, 1.5); delay doubles each attempt."""
     model = _build_model(max_retries=3, retry_delay=1.0, max_retry_delay=16.0)
@@ -245,7 +316,7 @@ class TestGeminiRetryLogic(_MockClientTest):
       self.assertGreaterEqual(observed, low)
       self.assertLessEqual(observed, high)
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_max_retry_delay_caps_post_jitter_sleep(self, mock_sleep):
     model = _build_model(max_retries=5, retry_delay=4.0, max_retry_delay=8.0)
     self.mock_client.models.generate_content.side_effect = [
@@ -265,7 +336,7 @@ class TestGeminiRetryLogic(_MockClientTest):
     self.assertGreaterEqual(value, low)
     self.assertLessEqual(value, high)
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_max_retries_exhausted_raises(self, mock_sleep):
     model = _build_model(max_retries=2, retry_delay=1.0)
     self.mock_client.models.generate_content.side_effect = RuntimeError(
@@ -307,7 +378,7 @@ class TestGeminiRetryLogic(_MockClientTest):
 class TestGeminiParallelRetry(_MockClientTest):
   """Retry behavior under concurrent chunk processing."""
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_single_chunk_retries_without_failing_batch(self, _mock_sleep):
     """One flaky chunk retries while peers complete independently."""
     model = _build_model(max_workers=2, max_retries=2, retry_delay=0.1)
@@ -327,7 +398,7 @@ class TestGeminiParallelRetry(_MockClientTest):
     self.assertEqual(results[1][0].output, '{"p": "flaky"}')
     self.assertEqual(calls['flaky'], 3)
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_all_succeed_never_sleeps(self, mock_sleep):
     model = _build_model(max_workers=4, max_retries=3)
     self.mock_client.models.generate_content.side_effect = (
@@ -338,7 +409,7 @@ class TestGeminiParallelRetry(_MockClientTest):
 
     mock_sleep.assert_not_called()
 
-  @mock.patch.object(time, 'sleep')
+  @mock.patch.object(time, 'sleep', autospec=True)
   def test_permanent_error_fails_batch(self, _mock_sleep):
     model = _build_model(max_workers=2, max_retries=2)
 
@@ -757,6 +828,33 @@ class TestGeminiNoTextResponse(_MockClientTest):
         r'no text content \(finish_reason=STOP\)',
     ):
       self.model._process_single_prompt('prompt', {})
+
+  def test_truncated_text_is_returned_with_warning(self):
+    truncated_json = '{"extractions": [{"person": "Al'
+    response = _make_no_text_response(
+        text=truncated_json,
+        finish_reason=genai.types.FinishReason.MAX_TOKENS,
+    )
+
+    with self.assertLogs(level='WARNING') as logs:
+      output = self.model._response_to_scored_output(response)
+
+    self.assertEqual(output.output, truncated_json)
+    self.assertLen(logs.output, 1)
+    self.assertIn('MAX_TOKENS', logs.output[0])
+    self.assertIn('max_output_tokens', logs.output[0])
+
+  def test_complete_text_does_not_warn(self):
+    complete_json = '{"extractions": []}'
+    response = _make_no_text_response(
+        text=complete_json,
+        finish_reason=genai.types.FinishReason.STOP,
+    )
+
+    with self.assertNoLogs(level='WARNING'):
+      output = self.model._response_to_scored_output(response)
+
+    self.assertEqual(output.output, complete_json)
 
   def test_parallel_infer_preserves_no_text_error(self):
     self.mock_client.models.generate_content.return_value = (

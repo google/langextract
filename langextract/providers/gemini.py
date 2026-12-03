@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import importlib
 import numbers
 import random
 import re
@@ -48,6 +49,7 @@ _DEFAULT_RETRY_DELAY = 1.0
 _DEFAULT_MAX_RETRY_DELAY = 16.0
 
 _RETRYABLE_API_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_HTTPX_MODULE_NAMES: Final[tuple[str, ...]] = ('httpx', 'httpx2')
 
 # Phrases are narrow on purpose: bare "quota" or "unavailable" can be permanent
 # (denied quota, region out of service); we only match the transient forms.
@@ -101,6 +103,12 @@ _MAX_TOKENS_HINT: Final[str] = (
     ' The output token budget was exhausted before any text was emitted;'
     ' consider raising max_output_tokens (thinking models may consume the'
     ' budget on reasoning before any text is produced).'
+)
+
+_TRUNCATED_OUTPUT_WARNING: Final[str] = (
+    'Gemini stopped at the output token limit (finish_reason=MAX_TOKENS), so'
+    ' the response is likely incomplete and may fail to parse. Consider'
+    ' raising max_output_tokens or lowering max_char_buffer.'
 )
 
 
@@ -396,23 +404,24 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     except ImportError:
       pass
 
-    # httpx transient subclasses only. LocalProtocolError / UnsupportedProtocol
-    # are client/config bugs and not included.
-    try:
-      import httpx  # pylint: disable=import-outside-toplevel
-
+    # Check both httpx and httpx2: google-genai 3.x uses httpx2 while other
+    # providers (e.g. openai) install httpx in the same environment.
+    # LocalProtocolError / UnsupportedProtocol are client/config bugs.
+    for module_name in _HTTPX_MODULE_NAMES:
+      try:
+        http_mod = importlib.import_module(module_name)
+      except ImportError:
+        continue
       if isinstance(
           error,
           (
-              httpx.TimeoutException,
-              httpx.NetworkError,
-              httpx.RemoteProtocolError,
-              httpx.ProxyError,
+              http_mod.TimeoutException,
+              http_mod.NetworkError,
+              http_mod.RemoteProtocolError,
+              http_mod.ProxyError,
           ),
       ):
         return True
-    except ImportError:
-      pass
 
     # Specifically ConnectionError / TimeoutError. Bare OSError is excluded:
     # it also covers file/permission errors that won't resolve by retrying.
@@ -485,6 +494,14 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     diagnostic = _no_text_diagnostic(response, output_text)
     if diagnostic is not None:
       raise exceptions.InferenceRuntimeError(diagnostic, provider='Gemini')
+    candidates = getattr(response, 'candidates', None)
+    if (
+        output_text
+        and isinstance(candidates, (list, tuple))
+        and candidates
+        and candidates[0].finish_reason == genai_types.FinishReason.MAX_TOKENS
+    ):
+      logging.warning(_TRUNCATED_OUTPUT_WARNING)
     return core_types.ScoredOutput(score=1.0, output=output_text)
 
   def infer(
@@ -533,10 +550,19 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           batch_config = {
               key: value for key, value in config.items() if value is not None
           }
-          # Schema fields use the separate schema_config argument.
-          batch_config.pop('response_mime_type', None)
-          batch_config.pop('response_schema', None)
-          batch_config.pop('response_json_schema', None)
+          # Schema fields use the separate schema_config argument; keep
+          # caller-supplied ones when no gemini_schema is attached.
+          caller_schema_config = {
+              key: batch_config.pop(key)
+              for key in (
+                  'response_mime_type',
+                  'response_schema',
+                  'response_json_schema',
+              )
+              if key in batch_config
+          }
+          if schema_config is None and caller_schema_config:
+            schema_config = caller_schema_config
           # Extract top-level fields that don't belong in generationConfig
           system_instruction = batch_config.pop('system_instruction', None)
           safety_settings = batch_config.pop('safety_settings', None)

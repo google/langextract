@@ -178,7 +178,9 @@ class OpenAIBatchConfigTest(absltest.TestCase):
 class OpenAIBatchHelperTest(parameterized.TestCase):
 
   @mock.patch(
-      'langextract.providers.openai_batch.time.sleep', return_value=None
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
   )
   def test_orders_results_by_custom_id(self, _mock_sleep):
     client = _FakeClient()
@@ -216,7 +218,9 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
     self.assertEqual(res, ['A', 'B'])
 
   @mock.patch(
-      'langextract.providers.openai_batch.time.sleep', return_value=None
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
   )
   def test_splits_jobs_by_batch_size(self, _mock_sleep):
     client = _FakeClient()
@@ -530,7 +534,9 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
     self.assertIn('unexpected custom_id', '\n'.join(logs.output))
 
   @mock.patch(
-      'langextract.providers.openai_batch.time.sleep', return_value=None
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
   )
   def test_output_download_retries_transient_forbidden(self, mock_sleep):
     client = _FakeClient()
@@ -571,7 +577,9 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
     mock_sleep.assert_called_once_with(1)
 
   @mock.patch(
-      'langextract.providers.openai_batch.time.sleep', return_value=None
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
   )
   def test_output_download_forbidden_mentions_files_permission(
       self, mock_sleep
@@ -708,7 +716,7 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
           },
       )
 
-  @mock.patch('langextract.providers.openai_batch.time.time')
+  @mock.patch('langextract.providers.openai_batch.time.time', autospec=True)
   def test_timeout_cancels_job(self, mock_time):
     # The second clock read crosses the timeout immediately, without sleeping.
     mock_time.side_effect = [0, 10]
@@ -737,7 +745,9 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
     self.assertEqual(client.batches.cancelled, ['batch-1'])
 
   @mock.patch(
-      'langextract.providers.openai_batch.time.sleep', return_value=None
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
   )
   def test_default_completion_window_is_sent(self, _mock_sleep):
     client = _FakeClient()
@@ -772,6 +782,166 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
   def test_unsupported_completion_window_raises(self):
     with self.assertRaisesRegex(ValueError, 'completion_window'):
       openai_batch.BatchConfig(enabled=True, completion_window='1h')
+
+
+class CollectOutputsFromJsonlTest(parameterized.TestCase):
+
+  def test_truncated_batch_item_is_kept_and_logged(self):
+    truncated_json = '{"extractions": [{"a'
+    line = json.dumps({
+        'custom_id': 'idx-000003',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': 'length',
+                    'message': {'content': truncated_json},
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    with self.assertLogs(level='WARNING') as logs:
+      openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertDictEqual(outputs, {3: truncated_json})
+    self.assertEmpty(errors)
+    self.assertLen(logs.output, 1)
+    self.assertIn('idx-000003', logs.output[0])
+    self.assertIn('finish_reason=length', logs.output[0])
+
+  def test_complete_batch_item_is_not_logged(self):
+    complete_json = '{"extractions": []}'
+    line = json.dumps({
+        'custom_id': 'idx-000003',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': 'stop',
+                    'message': {'content': complete_json},
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    with self.assertNoLogs(level='WARNING'):
+      openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertDictEqual(outputs, {3: complete_json})
+    self.assertEmpty(errors)
+
+  def test_refusal_with_content_is_an_item_error(self):
+    line = json.dumps({
+        'custom_id': 'idx-000002',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': 'stop',
+                    'message': {
+                        'content': '{"extractions": []}',
+                        'refusal': 'cannot comply',
+                    },
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertEmpty(outputs)
+    self.assertLen(errors, 1)
+    self.assertIn('idx-000002', errors[0])
+    self.assertIn('cannot comply', errors[0])
+
+  @parameterized.named_parameters(
+      dict(testcase_name='length', finish_reason='length', content=''),
+      dict(
+          testcase_name='content_filter',
+          finish_reason='content_filter',
+          content='',
+      ),
+      dict(testcase_name='length_null', finish_reason='length', content=None),
+  )
+  def test_empty_content_cut_short_is_an_item_error(
+      self, finish_reason, content
+  ):
+    line = json.dumps({
+        'custom_id': 'idx-000004',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': finish_reason,
+                    'message': {'content': content},
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertEmpty(outputs)
+    self.assertLen(errors, 1)
+    self.assertIn('idx-000004', errors[0])
+    self.assertIn(f'finish_reason={finish_reason}', errors[0])
+
+  def test_empty_content_at_token_limit_mentions_max_output_tokens(self):
+    line = json.dumps({
+        'custom_id': 'idx-000004',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': 'length',
+                    'message': {'content': ''},
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertLen(errors, 1)
+    self.assertIn('max_output_tokens', errors[0])
+
+  def test_empty_content_with_stop_is_kept(self):
+    line = json.dumps({
+        'custom_id': 'idx-000005',
+        'response': {
+            'status_code': 200,
+            'body': {
+                'choices': [{
+                    'finish_reason': 'stop',
+                    'message': {'content': ''},
+                }]
+            },
+        },
+        'error': None,
+    })
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertDictEqual(outputs, {5: ''})
+    self.assertEmpty(errors)
 
 
 if __name__ == '__main__':

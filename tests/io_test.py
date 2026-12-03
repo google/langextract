@@ -217,7 +217,9 @@ def test_download_text_preserves_encoding(payload, content_type, expected):
   response.headers['Content-Type'] = content_type
   response._content = payload
   response._content_consumed = True
-  with mock.patch('langextract.io.requests.get', return_value=response):
+  with mock.patch(
+      'langextract.io.requests.get', autospec=True, return_value=response
+  ):
     actual = io.download_text_from_url(
         'https://example.com/input.txt', show_progress=False
     )

@@ -147,21 +147,28 @@ def save_annotated_documents(
         has_data = True
         doc_count += 1
         progress_bar.update(1)
-
+  except BaseException:
+    # A progress-bar cleanup failure must not mask the original failure.
+    try:
+      progress_bar.close()
+    except Exception:
+      pass
+    raise
+  else:
+    # Close before committing, so a progress-bar failure fails the save
+    # instead of reporting success for a file that was never replaced.
+    progress_bar.close()
     if not has_data:
       raise InvalidDatasetError(f'No documents to save in: {output_file}')
 
     os.replace(temp_file, output_file)
     temp_file = None
   finally:
-    try:
-      progress_bar.close()
-    finally:
-      if temp_file is not None:
-        try:
-          temp_file.unlink(missing_ok=True)
-        except OSError:
-          pass
+    if temp_file is not None:
+      try:
+        temp_file.unlink(missing_ok=True)
+      except OSError:
+        pass
 
   if show_progress:
     progress.print_save_complete(doc_count, str(output_file))

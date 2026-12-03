@@ -40,6 +40,13 @@ class _ClosingTracker:
     self.closed = True
 
 
+class _FailingCloseTracker(_ClosingTracker):
+
+  def close(self):
+    super().close()
+    raise OSError('progress close failed')
+
+
 class IoTest(unittest.TestCase):
 
   def test_save_annotated_documents_closes_progress_bar_on_generator_error(
@@ -169,6 +176,70 @@ class IoTest(unittest.TestCase):
 
       self.assertEqual(output_file.read_bytes(), original_bytes)
       self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+  def test_save_annotated_documents_generator_error_survives_close_failure(
+      self,
+  ):
+    tracker = _FailingCloseTracker()
+
+    def annotated_documents():
+      yield data.AnnotatedDocument(
+          document_id='doc-1', text='hello', extractions=[]
+      )
+      raise RuntimeError('boom')
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      original_bytes = output_file.read_bytes()
+
+      with mock.patch(
+          'langextract.io.progress.create_save_progress_bar',
+          autospec=True,
+          return_value=tracker,
+      ):
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+          io.save_annotated_documents(
+              annotated_documents(),
+              output_dir=pathlib.Path(tmpdir),
+              show_progress=True,
+          )
+
+      self.assertEqual(output_file.read_bytes(), original_bytes)
+      self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+    self.assertTrue(tracker.closed)
+
+  def test_save_annotated_documents_close_failure_fails_save_before_replace(
+      self,
+  ):
+    tracker = _FailingCloseTracker()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      original_bytes = output_file.read_bytes()
+
+      with mock.patch(
+          'langextract.io.progress.create_save_progress_bar',
+          autospec=True,
+          return_value=tracker,
+      ):
+        with self.assertRaisesRegex(OSError, 'progress close failed'):
+          io.save_annotated_documents(
+              iter([
+                  data.AnnotatedDocument(
+                      document_id='doc-2', text='world', extractions=[]
+                  )
+              ]),
+              output_dir=pathlib.Path(tmpdir),
+              show_progress=True,
+          )
+
+      self.assertEqual(output_file.read_bytes(), original_bytes)
+      self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+    self.assertTrue(tracker.closed)
 
   def test_download_text_from_url_closes_progress_bar_on_stream_error(self):
     tracker = _ClosingTracker()

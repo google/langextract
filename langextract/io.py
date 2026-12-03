@@ -132,8 +132,8 @@ def save_annotated_documents(
     with tempfile.NamedTemporaryFile(
         mode='w',
         encoding='utf-8',
-        dir=output_dir,
-        prefix=f'.{output_name}.',
+        dir=output_file.parent,
+        prefix=f'.{output_file.name}.',
         suffix='.tmp',
         delete=False,
     ) as f:
@@ -154,9 +154,14 @@ def save_annotated_documents(
     os.replace(temp_file, output_file)
     temp_file = None
   finally:
-    progress_bar.close()
-    if temp_file is not None:
-      temp_file.unlink(missing_ok=True)
+    try:
+      progress_bar.close()
+    finally:
+      if temp_file is not None:
+        try:
+          temp_file.unlink(missing_ok=True)
+        except OSError:
+          pass
 
   if show_progress:
     progress.print_save_complete(doc_count, str(output_file))

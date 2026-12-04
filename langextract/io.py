@@ -21,7 +21,8 @@ import ipaddress
 import json
 import os
 import pathlib
-import tempfile
+import secrets
+import stat
 from typing import Any, Iterator
 from urllib import parse as urlparse
 
@@ -112,9 +113,18 @@ def save_annotated_documents(
   else:
     output_dir = pathlib.Path(output_dir)
 
-  output_dir.mkdir(parents=True, exist_ok=True)
+  # Resolve the destination before consuming the iterator: a relative
+  # path must not drift if the working directory changes mid-save, and a
+  # symlinked destination must resolve to its target so the staged
+  # replacement writes through the link instead of replacing it.
+  output_file = (output_dir / output_name).resolve()
+  output_file.parent.mkdir(parents=True, exist_ok=True)
 
-  output_file = output_dir / output_name
+  # The staged replacement for an existing destination takes the
+  # destination's group and mode, so the new contents are never staged
+  # under looser permissions than the file being replaced.
+  destination_stat = _existing_file_stat(output_file)
+
   has_data = False
   doc_count = 0
 
@@ -129,15 +139,17 @@ def save_annotated_documents(
   # untouched instead of truncating or partially overwriting it.
   temp_file = None
   try:
-    with tempfile.NamedTemporaryFile(
-        mode='w',
-        encoding='utf-8',
-        dir=output_file.parent,
-        prefix=f'.{output_file.name}.',
-        suffix='.tmp',
-        delete=False,
-    ) as f:
-      temp_file = pathlib.Path(f.name)
+    temp_fd, temp_file = _create_staged_file(
+        output_file.parent,
+        mode=(
+            stat.S_IMODE(destination_stat.st_mode) & ~0o070
+            if destination_stat is not None
+            else 0o666
+        ),
+    )
+    with os.fdopen(temp_fd, mode='w', encoding='utf-8') as f:
+      if destination_stat is not None:
+        _match_existing_group_and_mode(destination_stat, temp_file)
       for adoc in annotated_documents:
         if not adoc.document_id:
           continue
@@ -172,6 +184,67 @@ def save_annotated_documents(
 
   if show_progress:
     progress.print_save_complete(doc_count, str(output_file))
+
+
+def _existing_file_stat(output_file: pathlib.Path) -> os.stat_result | None:
+  """Returns the destination's stat result, or None if it is new.
+
+  Args:
+    output_file: The resolved destination path.
+
+  Returns:
+    The destination's stat result on POSIX, or None when the
+    destination does not exist or permissions do not apply.
+  """
+  if os.name != 'posix':
+    return None
+  try:
+    return output_file.stat()
+  except FileNotFoundError:
+    return None
+
+
+def _match_existing_group_and_mode(
+    destination_stat: os.stat_result, staged_file: pathlib.Path
+) -> None:
+  """Applies the destination's group and permission bits to a staged file.
+
+  If the destination's group cannot be taken over, the group permission
+  bits are dropped rather than granted to a different group.
+
+  Args:
+    destination_stat: The stat result of the existing destination.
+    staged_file: The staged replacement for the destination.
+  """
+  mode = stat.S_IMODE(destination_stat.st_mode)
+  try:
+    os.chown(staged_file, -1, destination_stat.st_gid)
+  except OSError:
+    mode &= ~0o070
+  os.chmod(staged_file, mode)
+
+
+def _create_staged_file(
+    directory: pathlib.Path, mode: int
+) -> tuple[int, pathlib.Path]:
+  """Creates the staged output file in the destination's directory.
+
+  Args:
+    directory: The directory that will hold the destination.
+    mode: The mode to create the file with; the process umask still
+      applies, as it would for a plain open().
+
+  Returns:
+    The open file descriptor and the path of the staged file.
+  """
+  for _ in range(100):
+    staged_file = directory / f'.lx-save-{secrets.token_hex(8)}.tmp'
+    try:
+      fd = os.open(staged_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+      continue
+    return fd, staged_file
+  raise FileExistsError(f'Could not create a staged file in: {directory}')
 
 
 def load_annotated_documents_jsonl(

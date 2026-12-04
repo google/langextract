@@ -15,7 +15,9 @@
 """Tests for langextract.io module."""
 
 import json
+import os
 import pathlib
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -110,7 +112,7 @@ class IoTest(unittest.TestCase):
   ):
     def annotated_documents():
       yield data.AnnotatedDocument(
-          document_id='doc-1', text='hello', extractions=[]
+          document_id='doc-2', text='world', extractions=[]
       )
       raise RuntimeError('boom')
 
@@ -143,6 +145,169 @@ class IoTest(unittest.TestCase):
       self.assertEqual(saved[0].document_id, 'doc-2')
       self.assertEqual(saved[0].text, 'world')
       self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [output_file])
+
+  def test_save_annotated_documents_anchors_destination_before_iteration(
+      self,
+  ):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      dir_a = pathlib.Path(tmpdir) / 'a'
+      dir_b = pathlib.Path(tmpdir) / 'b'
+      (dir_a / 'out').mkdir(parents=True)
+      (dir_b / 'out').mkdir(parents=True)
+      _save_annotated_document(dir_a / 'out', 'doc-a', 'aaa')
+      _save_annotated_document(dir_b / 'out', 'doc-b', 'bbb')
+      b_bytes = (dir_b / 'out' / 'data.jsonl').read_bytes()
+
+      def annotated_documents():
+        yield data.AnnotatedDocument(
+            document_id='doc-new', text='new', extractions=[]
+        )
+        os.chdir(dir_b)
+
+      original_cwd = os.getcwd()
+      os.chdir(dir_a)
+      try:
+        io.save_annotated_documents(
+            annotated_documents(),
+            output_dir='out',
+            show_progress=False,
+        )
+      finally:
+        os.chdir(original_cwd)
+
+      saved = list(
+          io.load_annotated_documents_jsonl(
+              dir_a / 'out' / 'data.jsonl', show_progress=False
+          )
+      )
+      self.assertEqual([doc.document_id for doc in saved], ['doc-new'])
+      self.assertEqual((dir_b / 'out' / 'data.jsonl').read_bytes(), b_bytes)
+      self.assertEqual(
+          list((dir_b / 'out').iterdir()), [dir_b / 'out' / 'data.jsonl']
+      )
+
+  @unittest.skipUnless(hasattr(os, 'symlink'), 'requires symlink support')
+  def test_save_annotated_documents_through_symlink_updates_target(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      tmpdir = pathlib.Path(tmpdir)
+      target = tmpdir / 'target.jsonl'
+      _save_annotated_document(
+          tmpdir, 'doc-1', 'hello', output_name='target.jsonl'
+      )
+      link = tmpdir / 'data.jsonl'
+      link.symlink_to(target)
+
+      _save_annotated_document(tmpdir, 'doc-2', 'world')
+
+      self.assertTrue(link.is_symlink())
+      saved = list(
+          io.load_annotated_documents_jsonl(target, show_progress=False)
+      )
+      self.assertEqual(len(saved), 1)
+      self.assertEqual(saved[0].document_id, 'doc-2')
+
+  @unittest.skipUnless(os.name == 'posix', 'POSIX permissions only')
+  def test_save_annotated_documents_preserves_existing_permissions(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      os.chmod(output_file, 0o640)
+
+      _save_annotated_document(tmpdir, 'doc-2', 'world')
+
+      self.assertEqual(stat.S_IMODE(output_file.stat().st_mode), 0o640)
+
+  @unittest.skipUnless(os.name == 'posix', 'POSIX permissions only')
+  def test_save_annotated_documents_staged_file_keeps_existing_permissions(
+      self,
+  ):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      os.chmod(output_file, 0o600)
+      staged_modes = []
+
+      def annotated_documents():
+        yield data.AnnotatedDocument(
+            document_id='doc-2', text='world', extractions=[]
+        )
+        for entry in pathlib.Path(tmpdir).iterdir():
+          if entry != output_file:
+            staged_modes.append(stat.S_IMODE(entry.stat().st_mode))
+
+      io.save_annotated_documents(
+          annotated_documents(),
+          output_dir=pathlib.Path(tmpdir),
+          show_progress=False,
+      )
+
+      self.assertEqual(staged_modes, [0o600])
+      self.assertEqual(stat.S_IMODE(output_file.stat().st_mode), 0o600)
+
+  @unittest.skipUnless(os.name == 'posix', 'POSIX permissions only')
+  def test_save_annotated_documents_preserves_existing_group(self):
+    alternate_groups = [g for g in os.getgroups() if g != os.getegid()]
+    if not alternate_groups:
+      self.skipTest('requires a supplementary group')
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      os.chown(output_file, -1, alternate_groups[0])
+      os.chmod(output_file, 0o640)
+
+      _save_annotated_document(tmpdir, 'doc-2', 'world')
+
+      saved_stat = output_file.stat()
+      self.assertEqual(saved_stat.st_gid, alternate_groups[0])
+      self.assertEqual(stat.S_IMODE(saved_stat.st_mode), 0o640)
+
+  @unittest.skipUnless(os.name == 'posix', 'POSIX permissions only')
+  def test_save_annotated_documents_staged_file_created_without_group_bits(
+      self,
+  ):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      os.chmod(output_file, 0o640)
+      created_modes = []
+      real_open = os.open
+
+      def recording_open(path, flags, mode=0o777):
+        if '.lx-save-' in str(path):
+          created_modes.append(mode)
+        return real_open(path, flags, mode)
+
+      with mock.patch('langextract.io.os.open', side_effect=recording_open):
+        _save_annotated_document(tmpdir, 'doc-2', 'world')
+
+      self.assertEqual(created_modes, [0o600])
+
+  @unittest.skipUnless(os.name == 'posix', 'POSIX permissions only')
+  def test_save_annotated_documents_new_file_respects_umask(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      output_file = pathlib.Path(tmpdir) / 'data.jsonl'
+      previous_umask = os.umask(0o022)
+      try:
+        _save_annotated_document(tmpdir, 'doc-1', 'hello')
+      finally:
+        os.umask(previous_umask)
+
+      self.assertEqual(stat.S_IMODE(output_file.stat().st_mode), 0o644)
+
+  def test_save_annotated_documents_with_max_length_output_name(self):
+    output_name = 'a' * 249 + '.jsonl'
+    with tempfile.TemporaryDirectory() as tmpdir:
+      _save_annotated_document(
+          tmpdir, 'doc-1', 'hello', output_name=output_name
+      )
+
+      saved = list(
+          io.load_annotated_documents_jsonl(
+              pathlib.Path(tmpdir) / output_name, show_progress=False
+          )
+      )
+      self.assertEqual(len(saved), 1)
+      self.assertEqual(saved[0].document_id, 'doc-1')
 
   def test_save_annotated_documents_nested_output_name(self):
     with tempfile.TemporaryDirectory() as tmpdir:

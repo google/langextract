@@ -123,11 +123,31 @@ class FormatModeSchema(BaseSchema):
   support field-level constraints.
   """
 
-  def __init__(self, format_type: types.FormatType = types.FormatType.JSON):
+  def __init__(
+      self, format_type: types.FormatType | str = types.FormatType.JSON
+  ):
     """Initialize with a format type."""
-    self.format_type = format_type
-    # Keep _format for backward compatibility with tests
-    self._format = "json" if format_type == types.FormatType.JSON else "yaml"
+    self.format_type, self._format = self._resolve_format(format_type)
+
+  @staticmethod
+  def _resolve_format(
+      value: types.FormatType | str,
+  ) -> tuple[types.FormatType, str]:
+    """Normalize a FormatType enum or string into (FormatType, format_str)."""
+    if isinstance(value, types.FormatType):
+      return value, value.value
+    if isinstance(value, str):
+      normalized = value.strip().lower()
+      if normalized == types.FormatType.JSON.value:
+        return types.FormatType.JSON, types.FormatType.JSON.value
+      if normalized == types.FormatType.YAML.value:
+        return types.FormatType.YAML, types.FormatType.YAML.value
+      return types.FormatType.YAML, value
+    is_json = value == types.FormatType.JSON
+    return (
+        types.FormatType.JSON if is_json else types.FormatType.YAML,
+        "json" if is_json else "yaml",
+    )
 
   @classmethod
   def from_examples(
@@ -150,15 +170,15 @@ class FormatModeSchema(BaseSchema):
 
   def sync_with_provider_kwargs(self, kwargs: dict[str, Any]) -> None:
     """Sync format type with provider kwargs."""
-    if "format_type" in kwargs:
-      self.format_type = kwargs["format_type"]
-      self._format = (
-          "json" if self.format_type == types.FormatType.JSON else "yaml"
-      )
-    if "format" in kwargs:
-      self._format = kwargs["format"]
-      self.format_type = (
-          types.FormatType.JSON
-          if self._format == "json"
-          else types.FormatType.YAML
-      )
+    # Evaluate `format` before `format_type` so explicit `format_type` wins
+    # and default `to_provider_config()` `{"format": "json"}` cannot overwrite
+    # `format_type=YAML`.
+    fmt = kwargs.get("format")
+    if fmt is not None:
+      self.format_type, self._format = self._resolve_format(fmt)
+
+    fmt_type = kwargs.get("format_type")
+    if fmt_type is not None:
+      self.format_type, self._format = self._resolve_format(fmt_type)
+      if "format" in kwargs:
+        kwargs["format"] = self._format

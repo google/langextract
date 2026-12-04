@@ -27,6 +27,7 @@ from langextract import factory
 from langextract import schema
 import langextract as lx
 from langextract.core import data
+from langextract.core import schema as core_schema
 from langextract.providers import gemini
 from langextract.providers import ollama
 from langextract.providers import openai
@@ -983,6 +984,188 @@ class OpenAINoContentResponseTest(parameterized.TestCase):
 
     self.assertEqual(cm.exception.provider, "OpenAI")
     self.assertEqual(self.mock_create.call_count, max_workers)
+
+
+class FormatModeSchemaSyncTest(parameterized.TestCase):
+  """Tests FormatModeSchema sync when format_type overrides format defaults."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="format_type_yaml_overrides_default_json_format",
+          kwargs={"format": "json", "format_type": data.FormatType.YAML},
+          expected_format_type=data.FormatType.YAML,
+          expected_format_str="yaml",
+          expected_raw_output=False,
+      ),
+      dict(
+          testcase_name="format_type_json_overrides_yaml_format",
+          kwargs={"format": "yaml", "format_type": data.FormatType.JSON},
+          expected_format_type=data.FormatType.JSON,
+          expected_format_str="json",
+          expected_raw_output=True,
+      ),
+      dict(
+          testcase_name="string_format_type_yaml_overrides_json_format",
+          kwargs={"format": "json", "format_type": "yaml"},
+          expected_format_type=data.FormatType.YAML,
+          expected_format_str="yaml",
+          expected_raw_output=False,
+      ),
+      dict(
+          testcase_name="string_format_type_json_overrides_yaml_format",
+          kwargs={"format": "yaml", "format_type": "json"},
+          expected_format_type=data.FormatType.JSON,
+          expected_format_str="json",
+          expected_raw_output=True,
+      ),
+      dict(
+          testcase_name="none_format_type_preserves_format_yaml",
+          kwargs={"format": "yaml", "format_type": None},
+          expected_format_type=data.FormatType.YAML,
+          expected_format_str="yaml",
+          expected_raw_output=False,
+      ),
+      dict(
+          testcase_name="none_format_type_preserves_format_json",
+          kwargs={"format": "json", "format_type": None},
+          expected_format_type=data.FormatType.JSON,
+          expected_format_str="json",
+          expected_raw_output=True,
+      ),
+      dict(
+          testcase_name=(
+              "none_format_type_without_format_preserves_default_json"
+          ),
+          kwargs={"format_type": None},
+          expected_format_type=data.FormatType.JSON,
+          expected_format_str="json",
+          expected_raw_output=True,
+      ),
+  )
+  def test_sync_with_provider_kwargs_precedence(
+      self,
+      kwargs,
+      expected_format_type,
+      expected_format_str,
+      expected_raw_output,
+  ):
+    schema_obj = core_schema.FormatModeSchema()
+    mutable_kwargs = dict(kwargs)
+
+    schema_obj.sync_with_provider_kwargs(mutable_kwargs)
+
+    self.assertEqual(schema_obj.format_type, expected_format_type)
+    self.assertEqual(schema_obj.requires_raw_output, expected_raw_output)
+    self.assertEqual(
+        schema_obj.to_provider_config(), {"format": expected_format_str}
+    )
+    if "format" in kwargs:
+      self.assertEqual(mutable_kwargs["format"], expected_format_str)
+
+  def test_factory_create_model_with_format_type_yaml_sets_fence_output_true(
+      self,
+  ):
+    examples = [
+        data.ExampleData(
+            text="Bob met Carol.",
+            extractions=[
+                data.Extraction(
+                    extraction_class="person", extraction_text="Bob"
+                )
+            ],
+        )
+    ]
+
+    model = factory.create_model(
+        factory.ModelConfig(
+            model_id="gemma2:2b",
+            provider_kwargs={"format_type": data.FormatType.YAML},
+        ),
+        examples=examples,
+        use_schema_constraints=True,
+        fence_output=None,
+    )
+
+    self.assertEqual(model.format_type, data.FormatType.YAML)
+    self.assertTrue(model.requires_fence_output)
+    self.assertIsNotNone(model.schema)
+    self.assertEqual(model.schema.format_type, data.FormatType.YAML)
+    self.assertFalse(model.schema.requires_raw_output)
+    self.assertEqual(model.schema.to_provider_config(), {"format": "yaml"})
+
+  def test_factory_create_model_format_type_json_overrides_format_yaml(self):
+    examples = [
+        data.ExampleData(
+            text="Bob met Carol.",
+            extractions=[
+                data.Extraction(
+                    extraction_class="person", extraction_text="Bob"
+                )
+            ],
+        )
+    ]
+
+    model = factory.create_model(
+        factory.ModelConfig(
+            model_id="gemma2:2b",
+            provider_kwargs={
+                "format": "yaml",
+                "format_type": data.FormatType.JSON,
+            },
+        ),
+        examples=examples,
+        use_schema_constraints=True,
+        fence_output=None,
+    )
+
+    self.assertEqual(model.format_type, data.FormatType.JSON)
+    self.assertFalse(model.requires_fence_output)
+    self.assertTrue(model.schema.requires_raw_output)
+
+  @mock.patch("requests.post", autospec=True)
+  def test_extract_ollama_yaml_uses_fences_and_parses_fenced_response(
+      self, mock_post
+  ):
+    mock_response = mock.Mock(spec=["status_code", "json"])
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "response": (
+            "Here are the extractions:\n"
+            "```yaml\n"
+            "extractions:\n"
+            "- person: Alice\n"
+            "```"
+        )
+    }
+    mock_post.return_value = mock_response
+
+    examples = [
+        data.ExampleData(
+            text="Bob met Carol.",
+            extractions=[
+                data.Extraction(
+                    extraction_class="person", extraction_text="Bob"
+                )
+            ],
+        )
+    ]
+
+    result = lx.extract(
+        text_or_documents="Alice went home.",
+        prompt_description="Extract people.",
+        examples=examples,
+        model_id="gemma2:2b",
+        format_type=data.FormatType.YAML,
+        show_progress=False,
+    )
+
+    mock_post.assert_called_once()
+    payload = mock_post.call_args.kwargs["json"]
+    self.assertEqual(payload["format"], "yaml")
+    self.assertIn("```yaml\nextractions:", payload["prompt"])
+    self.assertLen(result.extractions, 1)
+    self.assertEqual(result.extractions[0].extraction_class, "person")
+    self.assertEqual(result.extractions[0].extraction_text, "Alice")
 
 
 if __name__ == "__main__":

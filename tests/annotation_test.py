@@ -1164,6 +1164,46 @@ class MultiPassHelperFunctionsTest(parameterized.TestCase):
       extraction_classes = [e.extraction_class for e in result]
       self.assertCountEqual(extraction_classes, expected_classes)
 
+  def test_merge_drops_repeated_ungrounded_extractions(self):
+    """An ungrounded extraction returned in every pass is kept only once."""
+    all_extractions = [
+        [
+            data.Extraction("summary", "a paraphrase"),
+            data.Extraction(
+                "name", "Ada", char_interval=data.CharInterval(0, 3)
+            ),
+        ],
+        [
+            data.Extraction("summary", "a paraphrase"),
+            data.Extraction("summary", "something new"),
+        ],
+        [
+            data.Extraction("summary", "a paraphrase"),
+            data.Extraction("summary", "something new"),
+        ],
+    ]
+
+    result = annotation._merge_non_overlapping_extractions(all_extractions)
+
+    self.assertEqual(
+        [(e.extraction_class, e.extraction_text) for e in result],
+        [
+            ("summary", "a paraphrase"),
+            ("name", "Ada"),
+            ("summary", "something new"),
+        ],
+    )
+
+  def test_merge_keeps_ungrounded_with_different_class_or_text(self):
+    all_extractions = [
+        [data.Extraction("summary", "same text")],
+        [data.Extraction("title", "same text")],
+    ]
+
+    result = annotation._merge_non_overlapping_extractions(all_extractions)
+
+    self.assertLen(result, 2)
+
   @parameterized.named_parameters(
       dict(
           testcase_name="overlapping_intervals",

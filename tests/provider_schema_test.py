@@ -1059,8 +1059,162 @@ class FormatModeSchemaSyncTest(parameterized.TestCase):
     self.assertEqual(
         schema_obj.to_provider_config(), {"format": expected_format_str}
     )
-    if "format" in kwargs:
+    if kwargs.get("format_type") is not None:
+      self.assertEqual(mutable_kwargs["format_type"], expected_format_type)
+    if isinstance(kwargs.get("format"), (data.FormatType, str)):
       self.assertEqual(mutable_kwargs["format"], expected_format_str)
+
+  def test_init_with_none_defaults_to_json(self):
+    schema_obj = core_schema.FormatModeSchema(None)
+
+    self.assertEqual(schema_obj.format_type, data.FormatType.JSON)
+    self.assertEqual(schema_obj.to_provider_config(), {"format": "json"})
+    self.assertTrue(schema_obj.requires_raw_output)
+
+  def test_init_with_invalid_string_raises_value_error(self):
+    with self.assertRaises(ValueError):
+      core_schema.FormatModeSchema("xml")
+
+  @parameterized.named_parameters(
+      dict(testcase_name="dict_value", invalid_value={"type": "object"}),
+      dict(testcase_name="int_value", invalid_value=123),
+  )
+  def test_init_with_non_string_non_enum_raises_type_error(self, invalid_value):
+    with self.assertRaises(TypeError):
+      core_schema.FormatModeSchema(invalid_value)
+
+  def test_sync_with_invalid_format_type_raises_type_error(self):
+    schema_obj = core_schema.FormatModeSchema()
+
+    with self.assertRaises(TypeError):
+      schema_obj.sync_with_provider_kwargs({"format_type": {"type": "object"}})
+
+  def test_sync_preserves_dict_format_without_format_type(self):
+    json_schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+    }
+    schema_obj = core_schema.FormatModeSchema()
+    mutable_kwargs = {"format": json_schema}
+
+    schema_obj.sync_with_provider_kwargs(mutable_kwargs)
+
+    self.assertEqual(schema_obj.format_type, data.FormatType.JSON)
+    self.assertTrue(schema_obj.requires_raw_output)
+    self.assertIs(mutable_kwargs["format"], json_schema)
+
+  def test_sync_preserves_dict_format_with_string_format_type_json(self):
+    json_schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+    }
+    schema_obj = core_schema.FormatModeSchema()
+    mutable_kwargs = {"format": json_schema, "format_type": "json"}
+
+    schema_obj.sync_with_provider_kwargs(mutable_kwargs)
+
+    self.assertEqual(schema_obj.format_type, data.FormatType.JSON)
+    self.assertTrue(schema_obj.requires_raw_output)
+    self.assertEqual(mutable_kwargs["format_type"], data.FormatType.JSON)
+    self.assertIs(mutable_kwargs["format"], json_schema)
+
+  def test_sync_preserves_legacy_custom_string_format(self):
+    schema_obj = core_schema.FormatModeSchema()
+    mutable_kwargs = {"format": "custom"}
+
+    schema_obj.sync_with_provider_kwargs(mutable_kwargs)
+
+    self.assertEqual(schema_obj.format_type, data.FormatType.YAML)
+    self.assertFalse(schema_obj.requires_raw_output)
+    self.assertEqual(schema_obj.to_provider_config(), {"format": "custom"})
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="enum_json",
+          format_type=data.FormatType.JSON,
+          expected_format_type=data.FormatType.JSON,
+          expected_payload_format="json",
+          expected_fence_output=False,
+      ),
+      dict(
+          testcase_name="enum_yaml",
+          format_type=data.FormatType.YAML,
+          expected_format_type=data.FormatType.YAML,
+          expected_payload_format="yaml",
+          expected_fence_output=True,
+      ),
+      dict(
+          testcase_name="string_json_lower",
+          format_type="json",
+          expected_format_type=data.FormatType.JSON,
+          expected_payload_format="json",
+          expected_fence_output=False,
+      ),
+      dict(
+          testcase_name="string_json_upper",
+          format_type="JSON",
+          expected_format_type=data.FormatType.JSON,
+          expected_payload_format="json",
+          expected_fence_output=False,
+      ),
+      dict(
+          testcase_name="string_yaml_lower",
+          format_type="yaml",
+          expected_format_type=data.FormatType.YAML,
+          expected_payload_format="yaml",
+          expected_fence_output=True,
+      ),
+      dict(
+          testcase_name="string_yaml_upper",
+          format_type="YAML",
+          expected_format_type=data.FormatType.YAML,
+          expected_payload_format="yaml",
+          expected_fence_output=True,
+      ),
+  )
+  def test_factory_create_model_and_ollama_infer_format_type_sync(
+      self,
+      format_type,
+      expected_format_type,
+      expected_payload_format,
+      expected_fence_output,
+  ):
+    examples = [
+        data.ExampleData(
+            text="Bob met Carol.",
+            extractions=[
+                data.Extraction(
+                    extraction_class="person", extraction_text="Bob"
+                )
+            ],
+        )
+    ]
+
+    with mock.patch("requests.post", autospec=True) as mock_post:
+      mock_response = mock.Mock(spec=["status_code", "json"])
+      mock_response.status_code = 200
+      mock_response.json.return_value = {"response": '{"extractions": []}'}
+      mock_post.return_value = mock_response
+
+      model = factory.create_model(
+          factory.ModelConfig(
+              model_id="gemma2:2b",
+              provider_kwargs={"format_type": format_type},
+          ),
+          examples=examples,
+          use_schema_constraints=True,
+          fence_output=None,
+      )
+
+      self.assertEqual(model.format_type, expected_format_type)
+      self.assertIsNotNone(model.schema)
+      self.assertEqual(model.schema.format_type, expected_format_type)
+      self.assertEqual(model.requires_fence_output, expected_fence_output)
+
+      list(model.infer(["Test prompt"]))
+      mock_post.assert_called_once()
+      payload = mock_post.call_args.kwargs["json"]
+      self.assertEqual(payload["format"], expected_payload_format)
 
   def test_factory_create_model_with_format_type_yaml_sets_fence_output_true(
       self,

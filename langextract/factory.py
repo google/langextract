@@ -29,6 +29,7 @@ import warnings
 
 from langextract import providers
 from langextract.core import base_model
+from langextract.core import data
 from langextract.core import exceptions
 from langextract.core import output_schema as output_schema_lib
 from langextract.core import schema as core_schema
@@ -116,6 +117,7 @@ def create_model(
     fence_output: bool | None = None,
     return_fence_output: bool = False,
     output_schema: core_types.JsonSchema | None = None,
+    attribute_suffix: str = data.ATTRIBUTE_SUFFIX,
 ) -> base_model.BaseLanguageModel | tuple[base_model.BaseLanguageModel, bool]:
   """Create a language model instance from configuration.
 
@@ -129,6 +131,8 @@ def create_model(
       output. When provided, it is used verbatim and example-derived schema
       generation is skipped, regardless of use_schema_constraints. Cannot be
       combined with fence_output=True.
+    attribute_suffix: Suffix appended to each extraction class name to form
+      the attributes-object key in the example-derived schema.
 
   Returns:
     An instantiated language model provider.
@@ -154,6 +158,7 @@ def create_model(
         use_schema_constraints=use_schema_constraints,
         fence_output=fence_output,
         output_schema=output_schema,
+        attribute_suffix=attribute_suffix,
     )
     if return_fence_output:
       return model, model.requires_fence_output
@@ -259,6 +264,7 @@ def _create_model_with_schema(
     use_schema_constraints: bool = True,
     fence_output: bool | None = None,
     output_schema: core_types.JsonSchema | None = None,
+    attribute_suffix: str = data.ATTRIBUTE_SUFFIX,
 ) -> base_model.BaseLanguageModel:
   """Internal helper to create a model with optional schema constraints.
 
@@ -274,6 +280,8 @@ def _create_model_with_schema(
       will be computed based on schema's requires_raw_output.
     output_schema: Optional user-provided JSON schema for the raw LangExtract
       output. When provided, it replaces example-derived schema generation.
+    attribute_suffix: Suffix appended to each extraction class name to form
+      the attributes-object key in the example-derived schema.
 
   Returns:
     A model instance with fence_output configured appropriately.
@@ -300,7 +308,9 @@ def _create_model_with_schema(
   elif use_schema_constraints and examples:
     schema_class = provider_class.get_schema_class()
     if schema_class is not None:
-      schema_instance = schema_class.from_examples(examples)
+      schema_instance = schema_class.from_examples(
+          examples, attribute_suffix=attribute_suffix
+      )
 
   if schema_instance:
     kwargs = schema_instance.to_provider_config()

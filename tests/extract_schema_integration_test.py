@@ -114,7 +114,9 @@ class ExtractSchemaIntegrationTest(absltest.TestCase):
           autospec=True,
       ):
         with mock.patch(
-            "langextract.factory.create_model", side_effect=_capture_model
+            "langextract.factory.create_model",
+            autospec=True,
+            side_effect=_capture_model,
         ):
           result = lx.extract(
               text_or_documents=self.test_text,

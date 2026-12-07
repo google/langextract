@@ -32,6 +32,7 @@ from langextract.core import data
 from langextract.core import exceptions
 from langextract.core import format_handler as fh
 from langextract.core import output_schema as output_schema_lib
+from langextract.core import rate_limiter as rate_limiter_lib
 from langextract.core import tokenizer as tokenizer_lib
 from langextract.core import types as core_types
 
@@ -72,6 +73,8 @@ def extract(
     prompt_validation_strict: bool = False,
     show_progress: bool = True,
     tokenizer: tokenizer_lib.Tokenizer | None = None,
+    tpm_limit: int | None = None,
+    rpm_limit: int | None = None,
 ) -> list[data.AnnotatedDocument] | data.AnnotatedDocument:
   """Extracts structured information from text.
 
@@ -196,6 +199,11 @@ def extract(
       prompt_validation_strict: When True and prompt_validation_level is ERROR,
         raises on non-exact matches (MATCH_FUZZY, MATCH_LESSER). Defaults to False.
       show_progress: Whether to show progress bar during extraction. Defaults to True.
+      tpm_limit: Optional maximum tokens per minute across LLM requests.
+        When set, requests are paced via a thread-safe sliding-window QoS
+        limiter. Keyword-only.
+      rpm_limit: Optional maximum requests per minute across LLM requests.
+        Keyword-only.
 
   Returns:
       An AnnotatedDocument with the extracted information when input is a
@@ -224,6 +232,13 @@ def extract(
   # with a schema or fence override from a failed call.
   if schema_active and fence_output is True:
     raise exceptions.output_schema_fence_error()
+
+  limiter: rate_limiter_lib.TokenRateLimiter | None = None
+  if tpm_limit is not None or rpm_limit is not None:
+    limiter = rate_limiter_lib.TokenRateLimiter(
+        tokens_per_minute=tpm_limit,
+        requests_per_minute=rpm_limit,
+    )
 
   if prompt_validation_level is not pv.PromptValidationLevel.OFF:
     policy_kwargs = {}
@@ -413,6 +428,12 @@ def extract(
           f"Unknown key in resolver_params; check spelling: {e}"
       ) from e
     raise
+
+  if limiter is not None:
+    language_model = rate_limiter_lib.RateLimitedLanguageModel(
+        model=language_model,
+        rate_limiter=limiter,
+    )
 
   annotator = annotation.Annotator(
       language_model=language_model,

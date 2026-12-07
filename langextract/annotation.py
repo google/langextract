@@ -69,6 +69,11 @@ def _merge_non_overlapping_extractions(
   merged_extractions = list(all_extractions[0])
 
   for pass_extractions in all_extractions[1:]:
+    ungrounded_seen = {
+        (e.extraction_class, e.extraction_text)
+        for e in merged_extractions
+        if e.char_interval is None
+    }
     for extraction in pass_extractions:
       overlaps = False
       if extraction.char_interval is not None:
@@ -77,6 +82,12 @@ def _merge_non_overlapping_extractions(
             if _extractions_overlap(extraction, existing_extraction):
               overlaps = True
               break
+      else:
+        # An ungrounded extraction has no interval to compare, so drop it when
+        # an earlier pass already returned the same class and text.
+        key = (extraction.extraction_class, extraction.extraction_text)
+        if key in ungrounded_seen:
+          overlaps = True
 
       if not overlaps:
         merged_extractions.append(extraction)

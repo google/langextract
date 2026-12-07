@@ -983,9 +983,13 @@ class TestLiveAPIOpenAI(unittest.TestCase):
         api_key=OPENAI_API_KEY,
         use_schema_constraints=True,
         fence_output=False,
+        # Strict anyOf schema decoding intermittently returns empty extractions
+        # with reasoning_effort="none". Use low reasoning instead;
+        # OPENAI_MODEL_PARAMS is not spread here because its temperature is
+        # rejected when reasoning is enabled.
         language_model_params={
-            **OPENAI_MODEL_PARAMS,
-            "max_output_tokens": 512,
+            "reasoning_effort": "low",
+            "max_output_tokens": 1024,
         },
     )
 

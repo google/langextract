@@ -260,6 +260,8 @@ def is_url(text: str) -> bool:
     if not (result.scheme in ('http', 'https') and result.netloc and hostname):
       return False
 
+    # Accessing .port validates a supplied port number and its range.
+    _ = result.port
     # Accept IPs, localhost, or domains with dots
     try:
       ipaddress.ip_address(hostname)

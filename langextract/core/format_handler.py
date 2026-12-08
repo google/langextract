@@ -363,6 +363,24 @@ class FormatHandler:
   })
 
   @classmethod
+  def attribute_suffix_from_resolver_params(
+      cls,
+      resolver_params: dict | None,
+      default: str = data.ATTRIBUTE_SUFFIX,
+  ) -> str:
+    rp = resolver_params or {}
+    handler = rp.get("format_handler")
+    if handler is not None:
+      return getattr(handler, "attribute_suffix", default)
+    suffix = rp.get("attribute_suffix")
+    if suffix is not None:
+      return suffix
+    suffix = rp.get("extraction_attributes_suffix")
+    if suffix is not None:
+      return suffix
+    return default
+
+  @classmethod
   def from_resolver_params(
       cls,
       *,
@@ -402,7 +420,9 @@ class FormatHandler:
     kwargs = {
         "format_type": base_format_type,
         "use_fences": base_use_fences,
-        "attribute_suffix": base_attribute_suffix,
+        "attribute_suffix": cls.attribute_suffix_from_resolver_params(
+            rp, base_attribute_suffix
+        ),
         "use_wrapper": base_use_wrapper,
         "wrapper_key": base_wrapper_key if base_use_wrapper else None,
     }
@@ -412,8 +432,6 @@ class FormatHandler:
         "format_type": "format_type",
         "strict_fences": "strict_fences",
         "require_extractions_key": "use_wrapper",
-        "extraction_attributes_suffix": "attribute_suffix",
-        "attribute_suffix": "attribute_suffix",
     }
 
     used_legacy = []
@@ -425,6 +443,9 @@ class FormatHandler:
         val = _normalize_format_type(val)
       kwargs[fh_key] = val
       used_legacy.append(legacy_key)
+    for legacy_key in ("extraction_attributes_suffix", "attribute_suffix"):
+      if rp.pop(legacy_key, None) is not None:
+        used_legacy.append(legacy_key)
 
     if warn_on_legacy and used_legacy:
       warnings.warn(

@@ -24,6 +24,7 @@ from langextract import factory
 import langextract as lx
 from langextract.core import data
 from langextract.core import exceptions
+from langextract.core import format_handler as fh
 from langextract.providers import gemini
 
 
@@ -82,6 +83,80 @@ class ExtractSchemaIntegrationTest(absltest.TestCase):
 
           # Result should be an AnnotatedDocument
           self.assertIsInstance(result, data.AnnotatedDocument)
+
+  def _extract_openai_schema_dict(self, resolver_params):
+    examples = [
+        data.ExampleData(
+            text="Patient takes ibuprofen 200 mg",
+            extractions=[
+                data.Extraction(
+                    extraction_class="medication",
+                    extraction_text="ibuprofen",
+                    attributes={"dose": "200 mg"},
+                )
+            ],
+        )
+    ]
+    created = {}
+    real_create_model = factory.create_model
+
+    def _capture_model(*args, **kwargs):
+      model = real_create_model(*args, **kwargs)
+      created["model"] = model
+      return model
+
+    with mock.patch("openai.OpenAI", autospec=True):
+      with mock.patch(
+          "langextract.annotation.Annotator.annotate_text",
+          return_value=data.AnnotatedDocument(
+              text=self.test_text, extractions=[]
+          ),
+          autospec=True,
+      ):
+        with mock.patch(
+            "langextract.factory.create_model",
+            autospec=True,
+            side_effect=_capture_model,
+        ):
+          result = lx.extract(
+              text_or_documents=self.test_text,
+              prompt_description="Extract medications",
+              examples=examples,
+              model_id="gpt-4o-mini",
+              api_key="test_key",
+              use_schema_constraints=True,
+              resolver_params=resolver_params,
+              max_workers=1,
+              batch_length=1,
+              show_progress=False,
+          )
+
+    self.assertIsInstance(result, data.AnnotatedDocument)
+    return created["model"].schema.schema_dict
+
+  def _schema_attribute_keys(self, schema_dict):
+    items = schema_dict["properties"]["extractions"]["items"]
+    return {key for variant in items["anyOf"] for key in variant["properties"]}
+
+  def test_extract_passes_format_handler_suffix_to_openai_schema(self):
+    schema_dict = self._extract_openai_schema_dict(
+        resolver_params={
+            "format_handler": fh.FormatHandler(attribute_suffix="_attrs")
+        },
+    )
+    keys = self._schema_attribute_keys(schema_dict)
+    self.assertIn("medication_attrs", keys)
+    self.assertNotIn("medication_attributes", keys)
+
+  def test_extract_passes_legacy_suffix_to_openai_schema(self):
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore", DeprecationWarning)
+      schema_dict = self._extract_openai_schema_dict(
+          resolver_params={"attribute_suffix": "_attrs"},
+      )
+    keys = self._schema_attribute_keys(schema_dict)
+    self.assertIn("medication_attrs", keys)
+    self.assertNotIn("medication_attributes", keys)
 
   def test_extract_forwards_gemini_generation_params(self):
     """Gemini generation settings reach the SDK through extract()."""

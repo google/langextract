@@ -275,6 +275,10 @@ def extract(
 
   language_model: base_model.BaseLanguageModel | None = None
 
+  attribute_suffix = fh.FormatHandler.attribute_suffix_from_resolver_params(
+      resolver_params=resolver_params,
+  )
+
   if model:
     language_model = model
     if output_schema is not None:
@@ -326,6 +330,7 @@ def extract(
         use_schema_constraints=use_schema_constraints,
         fence_output=fence_output,
         output_schema=output_schema,
+        attribute_suffix=attribute_suffix,
     )
   else:
     if language_model_type is not None:
@@ -372,6 +377,7 @@ def extract(
         use_schema_constraints=use_schema_constraints,
         fence_output=fence_output,
         output_schema=output_schema,
+        attribute_suffix=attribute_suffix,
     )
 
   format_handler, remaining_params = fh.FormatHandler.from_resolver_params(

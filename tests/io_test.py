@@ -277,7 +277,9 @@ class IoTest(unittest.TestCase):
           created_modes.append(mode)
         return real_open(path, flags, mode)
 
-      with mock.patch('langextract.io.os.open', side_effect=recording_open):
+      with mock.patch(
+          'langextract.io.os.open', autospec=True, side_effect=recording_open
+      ):
         _save_annotated_document(tmpdir, 'doc-2', 'world')
 
       self.assertEqual(created_modes, [0o600])

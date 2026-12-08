@@ -22,6 +22,7 @@ from absl.testing import parameterized
 from langextract import chunking
 from langextract import resolver as resolver_lib
 from langextract.core import data
+from langextract.core import schema
 from langextract.core import tokenizer
 
 
@@ -2749,6 +2750,45 @@ class MonotonicExactAlignmentTest(parameterized.TestCase):
     self.assertIs(extraction.alignment_status, data.AlignmentStatus.MATCH_EXACT)
     self.assertEqual(extraction.token_interval.start_index, 7)
     self.assertEqual(extraction.char_interval.start_pos, 100)
+
+
+class _DummyResolver(resolver_lib.AbstractResolver):
+  """Minimal concrete AbstractResolver subclass for default-constraint tests."""
+
+  def resolve(self, input_text, **kwargs):
+    return []
+
+  def align(
+      self,
+      extractions,
+      source_text,
+      token_offset,
+      char_offset=None,
+      enable_fuzzy_alignment=True,
+      fuzzy_alignment_threshold=0.75,
+      accept_match_lesser=True,
+      **kwargs,
+  ):
+    return []
+
+
+class AbstractResolverConstraintTest(absltest.TestCase):
+  """Tests for AbstractResolver default constraint isolation."""
+
+  def test_default_constraint_is_not_shared_across_instances(self):
+    first = _DummyResolver()
+    second = _DummyResolver()
+    explicit_none = _DummyResolver(constraint=None)
+
+    self.assertIsNot(first._constraint, second._constraint)
+    self.assertIsInstance(explicit_none._constraint, schema.Constraint)
+    self.assertIsNot(first._constraint, explicit_none._constraint)
+
+  def test_explicit_constraint_is_preserved(self):
+    custom = schema.Constraint()
+    resolver = _DummyResolver(constraint=custom)
+
+    self.assertIs(resolver._constraint, custom)
 
 
 if __name__ == "__main__":

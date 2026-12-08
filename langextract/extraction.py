@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 import dataclasses
+import pathlib
 import typing
 import warnings
 
@@ -43,7 +44,7 @@ def _has_preconfigured_output_schema(model: typing.Any) -> bool:
 
 
 def extract(
-    text_or_documents: str | Iterable[data.Document],
+    text_or_documents: str | Iterable[data.Document] | None = None,
     prompt_description: str | None = None,
     examples: typing.Sequence[typing.Any] | None = None,
     model_id: str = "gemini-3.5-flash",
@@ -72,8 +73,9 @@ def extract(
     prompt_validation_strict: bool = False,
     show_progress: bool = True,
     tokenizer: tokenizer_lib.Tokenizer | None = None,
+    images: Sequence[data.Image | str | pathlib.Path | bytes] | None = None,
 ) -> list[data.AnnotatedDocument] | data.AnnotatedDocument:
-  """Extracts structured information from text.
+  """Extracts structured information from text or multimodal inputs.
 
   Retrieves structured information from the provided text or documents using a
   language model based on the instructions in prompt_description and guided by
@@ -196,6 +198,9 @@ def extract(
       prompt_validation_strict: When True and prompt_validation_level is ERROR,
         raises on non-exact matches (MATCH_FUZZY, MATCH_LESSER). Defaults to False.
       show_progress: Whether to show progress bar during extraction. Defaults to True.
+      images: Optional images to extract from alongside `text_or_documents` (or
+        on their own when `text_or_documents` is omitted). Supported when
+        `text_or_documents` is a string or None.
 
   Returns:
       An AnnotatedDocument with the extracted information when input is a
@@ -203,13 +208,30 @@ def extract(
       iterable of Documents.
 
   Raises:
-      ValueError: If examples is None or empty and neither output_schema nor a
-        preconfigured output-schema model is provided.
-      ValueError: If no API key is provided or found in environment variables.
+      ValueError: If neither `text_or_documents` nor `images` is provided, if
+        `images` is combined with Document objects, if examples is None or
+        empty and neither output_schema nor a preconfigured output-schema model
+        is provided, or if no API key is provided or found in environment
+        variables.
+      InferenceConfigError: If images are supplied for a model that does not
+        support image inputs.
       requests.RequestException: If `fetch_urls=True` and the URL download
         fails.
       pv.PromptAlignmentError: If validation fails in ERROR mode.
   """
+  normalized_images = (
+      [data.coerce_image(img) for img in images] if images is not None else None
+  )
+  if text_or_documents is None and not normalized_images:
+    raise ValueError("Either 'text_or_documents' or 'images' must be provided.")
+  if normalized_images is not None and not isinstance(
+      text_or_documents, (str, type(None))
+  ):
+    raise ValueError(
+        "'images' cannot be passed alongside Document objects; attach images to"
+        " each Document directly via Document(text=..., images=[...])."
+    )
+
   schema_active = output_schema is not None or _has_preconfigured_output_schema(
       model
   )
@@ -374,6 +396,14 @@ def extract(
         output_schema=output_schema,
     )
 
+  has_example_images = any(getattr(ex, "images", None) for ex in examples)
+  if (normalized_images or has_example_images) and not getattr(
+      language_model, "supports_images", False
+  ):
+    raise exceptions.InferenceConfigError(
+        f"Model {type(language_model).__name__} does not support image inputs."
+    )
+
   format_handler, remaining_params = fh.FormatHandler.from_resolver_params(
       resolver_params=resolver_params,
       base_format_type=format_type,
@@ -420,9 +450,9 @@ def extract(
       format_handler=format_handler,
   )
 
-  if isinstance(text_or_documents, str):
+  if text_or_documents is None or isinstance(text_or_documents, str):
     result = annotator.annotate_text(
-        text=text_or_documents,
+        text=text_or_documents or "",
         resolver=res,
         max_char_buffer=max_char_buffer,
         batch_length=batch_length,
@@ -433,6 +463,7 @@ def extract(
         show_progress=show_progress,
         max_workers=max_workers,
         tokenizer=tokenizer,
+        images=normalized_images,
         **alignment_kwargs,
     )
     return result

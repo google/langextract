@@ -79,6 +79,11 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     """Return the OpenAISchema class for structured output support."""
     return schemas.openai.OpenAISchema
 
+  @property
+  def supports_images(self) -> bool:
+    """Whether this provider natively accepts image inputs alongside prompts."""
+    return True
+
   def apply_schema(self, schema_instance: schema.BaseSchema | None) -> None:
     """Applies an OpenAI schema instance to this provider.
 
@@ -191,7 +196,12 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           schemas.openai.JSON_SCHEMA_FORMAT_ERROR
       )
 
-  def _build_chat_completions_params(self, prompt: str, config: dict) -> dict:
+  def _build_chat_completions_params(
+      self,
+      prompt: str,
+      config: dict,
+      images: Sequence[data.Image] | None = None,
+  ) -> dict:
     """Build Chat Completions request parameters for one prompt."""
     normalized_config = config.copy()
 
@@ -205,7 +215,16 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           'You are a helpful assistant that responds in YAML format.'
       )
 
-    messages = [{'role': 'user', 'content': prompt}]
+    user_content: str | list[dict[str, Any]] = prompt
+    if images:
+      user_content = [
+          {'type': 'text', 'text': prompt},
+          *(
+              {'type': 'image_url', 'image_url': {'url': img.to_data_uri()}}
+              for img in images
+          ),
+      ]
+    messages = [{'role': 'user', 'content': user_content}]
     if system_message:
       messages.insert(0, {'role': 'system', 'content': system_message})
 
@@ -263,11 +282,16 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     return api_params
 
   def _process_single_prompt(
-      self, prompt: str, config: dict
+      self,
+      prompt: str,
+      config: dict,
+      images: Sequence[data.Image] | None = None,
   ) -> core_types.ScoredOutput:
     """Sends one prompt while preserving provider-specific error types."""
     try:
-      api_params = self._build_chat_completions_params(prompt, config)
+      api_params = self._build_chat_completions_params(
+          prompt, config, images=images
+      )
       response = self._client.chat.completions.create(**api_params)
       return self._response_to_scored_output(response)
 
@@ -364,6 +388,12 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
       Lists of ScoredOutputs.
     """
     batch_size = kwargs.pop('batch_size', None)
+    batch_images = kwargs.pop('batch_images', None)
+    if batch_images is not None and len(batch_images) != len(batch_prompts):
+      raise exceptions.InferenceConfigError(
+          f'batch_images length ({len(batch_images)}) must match'
+          f' batch_prompts length ({len(batch_prompts)}).'
+      )
     merged_kwargs = self.merge_kwargs(kwargs)
 
     config = {}
@@ -391,6 +421,10 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
 
     if self._batch_cfg.enabled:
       if len(batch_prompts) >= self._batch_cfg.threshold:
+        if batch_images and any(batch_images):
+          raise exceptions.InferenceConfigError(
+              'OpenAI batch mode does not currently support image inputs.'
+          )
         try:
           texts = openai_batch.infer_batch(
               client=self._client,
@@ -428,7 +462,10 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
       ) as executor:
         future_to_index = {
             executor.submit(
-                self._process_single_prompt, prompt, config.copy()
+                self._process_single_prompt,
+                prompt,
+                config.copy(),
+                batch_images[i] if batch_images is not None else None,
             ): i
             for i, prompt in enumerate(batch_prompts)
         }
@@ -456,6 +493,9 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
             )
           yield [result]
     else:
-      for prompt in batch_prompts:
-        result = self._process_single_prompt(prompt, config.copy())
+      for i, prompt in enumerate(batch_prompts):
+        prompt_images = batch_images[i] if batch_images is not None else None
+        result = self._process_single_prompt(
+            prompt, config.copy(), prompt_images
+        )
         yield [result]  # pylint: disable=duplicate-code

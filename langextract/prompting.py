@@ -95,16 +95,27 @@ class QAPromptGenerator:
     """Returns a string representation of the prompt with an empty question."""
     return self.render("")
 
-  def format_example_as_text(self, example: data.ExampleData) -> str:
+  def format_example_as_text(
+      self,
+      example: data.ExampleData,
+      image_start_index: int | None = None,
+  ) -> str:
     """Formats a single example for the prompt.
 
     Args:
       example: The example data to format.
+      image_start_index: Optional 1-based start index for image markers.
 
     Returns:
       A string representation of the example, including the question and answer.
     """
     question = example.text
+    ex_images = getattr(example, "images", None) or []
+    if ex_images and image_start_index is not None:
+      tags = ", ".join(
+          f"[Image {image_start_index + i}]" for i in range(len(ex_images))
+      )
+      question = f"{question} {tags}".strip() if question else tags
     answer = self.format_handler.format_extraction_example(example.extractions)
 
     return "\n".join([
@@ -112,13 +123,19 @@ class QAPromptGenerator:
         f"{self.answer_prefix}{answer}\n",
     ])
 
-  def render(self, question: str, additional_context: str | None = None) -> str:
+  def render(
+      self,
+      question: str,
+      additional_context: str | None = None,
+      num_target_images: int = 0,
+  ) -> str:
     """Generate a text representation of the prompt.
 
     Args:
       question: That will be presented to the model.
       additional_context: Additional context to include in the prompt. An empty
         string is ignored.
+      num_target_images: Number of images attached to the target question.
 
     Returns:
       Text prompt with a question to be presented to a language model.
@@ -128,12 +145,33 @@ class QAPromptGenerator:
     if additional_context:
       prompt_lines.append(f"{additional_context}\n")
 
+    image_idx = 1
+    has_example_images = any(
+        getattr(ex, "images", None) for ex in self.template.examples
+    )
+
     if self.template.examples:
       prompt_lines.append(self.examples_heading)
       for ex in self.template.examples:
-        prompt_lines.append(self.format_example_as_text(ex))
+        ex_images = getattr(ex, "images", None) or []
+        prompt_lines.append(
+            self.format_example_as_text(
+                ex,
+                image_start_index=image_idx if ex_images else None,
+            )
+        )
+        image_idx += len(ex_images)
 
-    prompt_lines.append(f"{self.question_prefix}{question}")
+    target_question = question
+    if has_example_images and num_target_images > 0:
+      tags = ", ".join(
+          f"[Image {image_idx + i}]" for i in range(num_target_images)
+      )
+      target_question = (
+          f"{target_question} {tags}".strip() if target_question else tags
+      )
+
+    prompt_lines.append(f"{self.question_prefix}{target_question}")
     prompt_lines.append(self.answer_prefix)
     return "\n".join(prompt_lines)
 
@@ -158,6 +196,7 @@ class PromptBuilder:
       chunk_text: str,
       document_id: str,
       additional_context: str | None = None,
+      num_target_images: int = 0,
   ) -> str:
     """Builds a prompt for the given chunk.
 
@@ -165,6 +204,7 @@ class PromptBuilder:
       chunk_text: The text of the current chunk to process.
       document_id: Identifier for the source document.
       additional_context: Optional additional context from the document.
+      num_target_images: Number of target images attached to this chunk.
 
     Returns:
       The rendered prompt string ready for the language model.
@@ -173,6 +213,7 @@ class PromptBuilder:
     return self._generator.render(
         question=chunk_text,
         additional_context=additional_context,
+        num_target_images=num_target_images,
     )
 
 
@@ -217,6 +258,7 @@ class ContextAwarePromptBuilder(PromptBuilder):
       chunk_text: str,
       document_id: str,
       additional_context: str | None = None,
+      num_target_images: int = 0,
   ) -> str:
     """Builds a prompt, injecting previous chunk context if enabled.
 
@@ -225,6 +267,7 @@ class ContextAwarePromptBuilder(PromptBuilder):
       document_id: Identifier for the source document (used to track context
           per document).
       additional_context: Optional additional context from the document.
+      num_target_images: Number of target images attached to this chunk.
 
     Returns:
       The rendered prompt string ready for the language model.
@@ -235,6 +278,7 @@ class ContextAwarePromptBuilder(PromptBuilder):
     prompt = self._generator.render(
         question=chunk_text,
         additional_context=effective_context,
+        num_target_images=num_target_images,
     )
     self._update_state(document_id, chunk_text)
     return prompt

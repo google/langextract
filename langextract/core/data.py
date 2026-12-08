@@ -15,10 +15,17 @@
 """Classes used to represent core data types of annotation pipeline."""
 from __future__ import annotations
 
+import base64
+import binascii
+from collections.abc import Sequence
 import dataclasses
 import enum
+import mimetypes
+import pathlib
+import urllib.parse
 import uuid
 
+from langextract.core import exceptions
 from langextract.core import tokenizer
 from langextract.core import types
 
@@ -31,13 +38,172 @@ __all__ = [
     "AlignmentStatus",
     "CharInterval",
     "Extraction",
+    "Image",
     "Document",
     "AnnotatedDocument",
     "ExampleData",
     "FormatType",
     "EXTRACTIONS_KEY",
     "ATTRIBUTE_SUFFIX",
+    "coerce_image",
 ]
+
+
+def _sniff_image_mime_type(raw: bytes) -> str | None:
+  """Infer image MIME type from magic bytes."""
+  if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+    return "image/png"
+  if raw.startswith(b"\xff\xd8\xff"):
+    return "image/jpeg"
+  if raw.startswith((b"GIF87a", b"GIF89a")):
+    return "image/gif"
+  if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+    return "image/webp"
+  return None
+
+
+def _parse_data_uri(uri: str) -> tuple[str, bytes]:
+  """Decode a data: URI into `(mime_type, raw_bytes)`."""
+  header, sep, payload = uri[5:].partition(",")
+  if not sep:
+    raise exceptions.InferenceConfigError("Invalid data: image URI.")
+  parts = [part for part in header.split(";") if part]
+  is_base64 = bool(parts and parts[-1].lower() == "base64")
+  if is_base64:
+    parts = parts[:-1]
+  mime_type = parts[0] if parts else "application/octet-stream"
+  if is_base64:
+    try:
+      return mime_type, base64.b64decode(payload, validate=True)
+    except (ValueError, binascii.Error) as e:
+      raise exceptions.InferenceConfigError(
+          "Invalid base64 payload in data: image URI."
+      ) from e
+  return mime_type, urllib.parse.unquote_to_bytes(payload)
+
+
+@dataclasses.dataclass
+class Image:
+  """Image input for multimodal extraction."""
+
+  data: bytes | None = None
+  url: str | None = None
+  path: pathlib.Path | str | None = None
+  mime_type: str | None = None
+
+  def __post_init__(self) -> None:
+    sources = sum(x is not None for x in (self.data, self.url, self.path))
+    if sources != 1:
+      raise exceptions.InferenceConfigError(
+          "Image requires exactly one of data, url, or path."
+      )
+    if self.data is not None:
+      if not isinstance(self.data, (bytes, bytearray)) or not self.data:
+        raise exceptions.InferenceConfigError(
+            "Image.data must be non-empty bytes."
+        )
+      self.data = bytes(self.data)
+    if self.url is not None:
+      if not isinstance(self.url, str) or not self.url.strip():
+        raise exceptions.InferenceConfigError(
+            "Image.url must be a non-empty string."
+        )
+      if not self.url.startswith(("http://", "https://", "gs://", "data:")):
+        raise exceptions.InferenceConfigError(
+            "Image.url must start with http://, https://, gs://, or data:."
+        )
+    if self.path is not None:
+      self.path = pathlib.Path(self.path)
+
+  @classmethod
+  def from_file(
+      cls, path: str | pathlib.Path, mime_type: str | None = None
+  ) -> Image:
+    return cls(path=path, mime_type=mime_type)
+
+  @classmethod
+  def from_bytes(cls, data: bytes, mime_type: str | None = None) -> Image:
+    return cls(data=data, mime_type=mime_type)
+
+  @classmethod
+  def from_url(cls, url: str, mime_type: str | None = None) -> Image:
+    return cls(url=url, mime_type=mime_type)
+
+  @property
+  def is_remote_url(self) -> bool:
+    """Return True when sourced from an http(s) or gs URI."""
+    return self.url is not None and not self.url.startswith("data:")
+
+  def to_bytes(self) -> bytes:
+    """Return raw image bytes for local files, data URIs, or byte buffers."""
+    if self.data is not None:
+      return self.data
+    if self.path is not None:
+      return pathlib.Path(self.path).read_bytes()
+    if self.url is not None and self.url.startswith("data:"):
+      return _parse_data_uri(self.url)[1]
+    raise exceptions.InferenceConfigError(
+        f"Cannot read raw bytes from remote image URL: {self.url!r}."
+    )
+
+  def resolved_mime_type(self, *, allow_unknown: bool = False) -> str | None:
+    """Resolve image MIME type from metadata, extension, or magic bytes."""
+    resolved = self.mime_type
+    if not resolved and self.url is not None:
+      if self.url.startswith("data:"):
+        resolved = _parse_data_uri(self.url)[0]
+      else:
+        guessed, _ = mimetypes.guess_type(self.url.split("?", 1)[0])
+        if guessed and guessed.startswith("image/"):
+          resolved = guessed
+    if not resolved and self.path is not None:
+      path_obj = pathlib.Path(self.path)
+      if path_obj.is_file():
+        resolved = _sniff_image_mime_type(path_obj.read_bytes())
+      if not resolved:
+        guessed, _ = mimetypes.guess_type(path_obj.name)
+        if guessed and guessed.startswith("image/"):
+          resolved = guessed
+    if not resolved and self.data is not None:
+      resolved = _sniff_image_mime_type(self.data)
+    if resolved or allow_unknown:
+      return resolved
+    raise exceptions.InferenceConfigError(
+        "Could not determine image mime_type; please specify mime_type."
+    )
+
+  def to_base64(self) -> str:
+    """Return base64-encoded image bytes."""
+    return base64.b64encode(self.to_bytes()).decode("ascii")
+
+  def to_data_uri(self) -> str:
+    """Return an image URL or base64 data: URI suitable for OpenAI."""
+    if self.url is not None:
+      if self.url.startswith("gs://"):
+        raise exceptions.InferenceConfigError(
+            "gs:// image URLs are not supported by OpenAI; pass bytes, a"
+            " local path, or an http(s)/data URL."
+        )
+      return self.url
+    mime_type = self.resolved_mime_type()
+    return f"data:{mime_type};base64,{self.to_base64()}"
+
+
+def coerce_image(item: Image | str | pathlib.Path | bytes) -> Image:
+  """Convert a path, URL, data URI, or bytes object into an Image."""
+  if isinstance(item, Image):
+    return item
+  if isinstance(item, (bytes, bytearray)):
+    return Image(data=bytes(item))
+  if isinstance(item, pathlib.Path):
+    return Image(path=item)
+  if isinstance(item, str):
+    if item.startswith(("http://", "https://", "gs://", "data:")):
+      return Image(url=item)
+    return Image(path=item)
+  raise exceptions.InferenceConfigError(
+      f"Unsupported image input type: {type(item).__name__}."
+  )
 
 
 class AlignmentStatus(enum.Enum):
@@ -138,8 +304,9 @@ class Document:
     tokenized_text: Tokenized text for the document, computed from `text`.
   """
 
-  text: str
+  text: str = ""
   additional_context: str | None = None
+  images: list[Image] = dataclasses.field(default_factory=list)
   _document_id: str | None = dataclasses.field(
       default=None, init=False, repr=False, compare=False
   )
@@ -149,13 +316,15 @@ class Document:
 
   def __init__(
       self,
-      text: str,
+      text: str = "",
       *,
       document_id: str | None = None,
       additional_context: str | None = None,
+      images: Sequence[Image | str | pathlib.Path | bytes] | None = None,
   ):
     self.text = text
     self.additional_context = additional_context
+    self.images = [coerce_image(img) for img in images] if images else []
     self._document_id = document_id
 
   @property
@@ -197,6 +366,7 @@ class Document:
         text=self.text,
         document_id=self.document_id,
         additional_context=additional_context,
+        images=self.images,
     )
     if self._tokenized_text is not None:
       new_doc.tokenized_text = self._tokenized_text
@@ -267,7 +437,13 @@ class ExampleData:
   Attributes:
     text: The raw input text (sentence, paragraph, etc.).
     extractions: A list of Extraction objects extracted from the text.
+    images: Optional list of example images accompanying `text`.
   """
 
-  text: str
+  text: str = ""
   extractions: list[Extraction] = dataclasses.field(default_factory=list)
+  images: list[Image] = dataclasses.field(default_factory=list)
+
+  def __post_init__(self) -> None:
+    if self.images:
+      self.images = [coerce_image(img) for img in self.images]

@@ -223,6 +223,11 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     """
     return schemas.gemini.GeminiSchema
 
+  @property
+  def supports_images(self) -> bool:
+    """Whether this provider natively accepts image inputs alongside prompts."""
+    return True
+
   def apply_schema(self, schema_instance: schema.BaseSchema | None) -> None:
     """Apply a schema instance to this provider.
 
@@ -430,10 +435,41 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
 
     return bool(_RETRYABLE_MESSAGE_RE.search(str(error)))
 
+  def _build_request_contents(
+      self,
+      prompt: str,
+      images: Sequence[data.Image] | None = None,
+  ) -> str | list[Any]:
+    """Builds Gemini `contents` from a text prompt and optional images."""
+    if not images:
+      return prompt
+    parts: list[Any] = []
+    for image in images:
+      if image.is_remote_url:
+        parts.append(
+            genai_types.Part.from_uri(
+                file_uri=image.url,
+                mime_type=image.resolved_mime_type(allow_unknown=True),
+            )
+        )
+      else:
+        parts.append(
+            genai_types.Part.from_bytes(
+                data=image.to_bytes(),
+                mime_type=image.resolved_mime_type(),
+            )
+        )
+    parts.append(prompt)
+    return parts
+
   def _process_single_prompt(
-      self, prompt: str, config: dict
+      self,
+      prompt: str,
+      config: dict,
+      images: Sequence[data.Image] | None = None,
   ) -> core_types.ScoredOutput:
     """Run one Gemini request with per-chunk retries for transient failures."""
+    contents = self._build_request_contents(prompt, images)
     delay = self.retry_delay
     for attempt in range(self.max_retries + 1):
       try:
@@ -455,7 +491,7 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
             if value is not None
         }
         response = self._client.models.generate_content(
-            model=self.model_id, contents=prompt, config=call_config
+            model=self.model_id, contents=contents, config=call_config
         )
         return self._response_to_scored_output(response)
 
@@ -516,6 +552,12 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     Yields:
       Lists of ScoredOutputs.
     """
+    batch_images = kwargs.pop('batch_images', None)
+    if batch_images is not None and len(batch_images) != len(batch_prompts):
+      raise exceptions.InferenceConfigError(
+          f'batch_images length ({len(batch_images)}) must match'
+          f' batch_prompts length ({len(batch_prompts)}).'
+      )
     merged_kwargs = self.merge_kwargs(kwargs)
 
     config = {
@@ -538,6 +580,10 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     # Use batch API if threshold met
     if self._batch_cfg and self._batch_cfg.enabled:
       if len(batch_prompts) >= self._batch_cfg.threshold:
+        if batch_images and any(batch_images):
+          raise exceptions.InferenceConfigError(
+              'Gemini batch mode does not currently support image inputs.'
+          )
         try:
           if self.gemini_schema:
             self._validate_schema_config()
@@ -607,7 +653,10 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
       ) as executor:
         future_to_index = {
             executor.submit(
-                self._process_single_prompt, prompt, config.copy()
+                self._process_single_prompt,
+                prompt,
+                config.copy(),
+                batch_images[i] if batch_images is not None else None,
             ): i
             for i, prompt in enumerate(batch_prompts)
         }
@@ -634,6 +683,9 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           yield [result]
     else:
       # Sequential processing for single prompt or worker
-      for prompt in batch_prompts:
-        result = self._process_single_prompt(prompt, config.copy())
+      for i, prompt in enumerate(batch_prompts):
+        prompt_images = batch_images[i] if batch_images is not None else None
+        result = self._process_single_prompt(
+            prompt, config.copy(), prompt_images
+        )
         yield [result]  # pylint: disable=duplicate-code

@@ -167,6 +167,11 @@ class BaseLanguageModel(abc.ABC):
     incoming = dict(runtime_kwargs or {})
     return {**base, **incoming}
 
+  @property
+  def supports_images(self) -> bool:
+    """Whether this model supports multimodal image inputs alongside text."""
+    return False
+
   @abc.abstractmethod
   def infer(
       self, batch_prompts: Sequence[str], **kwargs

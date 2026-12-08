@@ -154,6 +154,8 @@ def validate_prompt_alignment(
   issues: list[ValidationIssue] = []
 
   for idx, ex in enumerate(examples):
+    if getattr(ex, "images", None):
+      continue
     # Defensive copy so validation never mutates user examples.
     copied_extractions = [[copy.deepcopy(e) for e in ex.extractions]]
     aligned_groups = aligner.align_extractions(

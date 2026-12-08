@@ -143,7 +143,13 @@ def _document_chunk_iterator(
     if tokenizer:
       tokenized_text = tokenizer.tokenize(document.text or "")
     else:
-      tokenized_text = document.tokenized_text
+      # Do not reuse document.tokenized_text here: the cached tokenization
+      # may come from an earlier extraction with a different tokenizer
+      # (ChunkIterator stores the tokenization it used on the document),
+      # while chunking and alignment below both use the default tokenizer.
+      # Re-tokenizing with the default tokenizer keeps chunking and
+      # alignment in the same token coordinate system for a reused document.
+      tokenized_text = tokenizer_lib.tokenize(document.text or "")
     document_id = document.document_id
     if restrict_repeats and document_id in visited_ids:
       raise exceptions.InvalidDocumentError(

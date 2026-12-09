@@ -943,7 +943,7 @@ class TestOpenAILanguageModelInference(parameterized.TestCase):
     call_args = mock_client.chat.completions.create.call_args
     self.assertEqual(call_args.kwargs["model"], "gpt-4o-mini")
     self.assertEqual(call_args.kwargs["temperature"], temperature)
-    self.assertEqual(call_args.kwargs["n"], 1)
+    self.assertNotIn("n", call_args.kwargs)
     self.assertEqual(len(call_args.kwargs["messages"]), 2)
     self.assertEqual(call_args.kwargs["messages"][0]["role"], "system")
     self.assertEqual(call_args.kwargs["messages"][1]["role"], "user")
@@ -1222,7 +1222,36 @@ class TestOpenAILanguageModel(absltest.TestCase):
     call_args = mock_client.chat.completions.create.call_args
     self.assertEqual(call_args.kwargs["temperature"], 0.0)
     self.assertEqual(call_args.kwargs["model"], "gpt-4o-mini")
-    self.assertEqual(call_args.kwargs["n"], 1)
+    self.assertNotIn("n", call_args.kwargs)
+
+  @mock.patch.object(openai_sdk, "OpenAI", autospec=True)
+  def test_chat_completions_omits_n(self, mock_openai_class):
+    """Newer OpenAI models reject an explicit n; rely on the default of one."""
+    client = mock_openai_class.return_value
+    client.chat = chat_resources.Chat(client)
+    mock_create = self.enter_context(
+        mock.patch.object(chat_resources.Completions, "create", autospec=True)
+    )
+    mock_create.return_value = chat.ChatCompletion(
+        id="test",
+        created=0,
+        model="gpt-6-luna",
+        object="chat.completion",
+        choices=[{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": '{"result": "ok"}'},
+        }],
+    )
+    model = openai.OpenAILanguageModel(
+        model_id="gpt-6-luna", api_key="test-key"
+    )
+
+    list(model.infer(["test prompt"]))
+
+    request = mock_create.call_args.kwargs
+    self.assertEqual(request["model"], "gpt-6-luna")
+    self.assertNotIn("n", request)
 
   @mock.patch("openai.OpenAI", autospec=True)
   def test_openai_temperature_none_not_sent(self, mock_openai_class):

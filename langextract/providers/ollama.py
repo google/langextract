@@ -384,6 +384,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
       seed: int | None = None,
       top_k: int | None = None,
       top_p: float | None = None,
+      stop: str | list[str] | None = None,
       max_output_tokens: int | None = None,
       keep_alive: int | None = None,
       num_threads: int | None = None,
@@ -407,6 +408,8 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
       options['top_k'] = top_k
     if top_p is not None:
       options['top_p'] = top_p
+    if stop is not None:
+      options['stop'] = [stop] if isinstance(stop, str) else list(stop)
     if num_threads is not None:
       options['num_thread'] = num_threads
     if max_output_tokens is not None:
@@ -421,7 +424,6 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         'messages',
         'prompt',
         'system',
-        'stop',
         'format',
         'stream',
         'raw',
@@ -503,6 +505,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         seed=seed,
         top_k=top_k,
         top_p=top_p,
+        stop=stop,
         max_output_tokens=max_output_tokens,
         keep_alive=keep_alive,
         num_threads=num_threads,
@@ -530,9 +533,6 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
 
     if think is not None:
       payload['think'] = think
-
-    if stop is not None:
-      payload['stop'] = stop
 
     request_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT
     return self._post_ollama_json(
@@ -620,6 +620,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         seed=seed,
         top_k=top_k,
         top_p=top_p,
+        stop=stop,
         max_output_tokens=max_output_tokens,
         keep_alive=keep_alive,
         num_threads=num_threads,
@@ -647,9 +648,6 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
 
     if think is not None:
       payload['think'] = think
-
-    if stop is not None:
-      payload['stop'] = stop
 
     request_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT
     return self._post_ollama_json(

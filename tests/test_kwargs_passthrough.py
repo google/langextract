@@ -726,8 +726,8 @@ class TestOllamaAuthSupport(parameterized.TestCase):
     self.assertNotIn('format', payload, 'format=None should not be in payload')
 
   @mock.patch('requests.post', autospec=True)
-  def test_reserved_kwargs_not_in_options(self, mock_post):
-    """Reserved top-level keys (stop, format) should not go into options dict."""
+  def test_stop_kwarg_goes_to_options(self, mock_post):
+    """Stop should land in options, where Ollama reads it, not top level."""
     mock_response = mock.Mock()
     mock_response.status_code = 200
     mock_response.json.return_value = {'response': '{"test": "value"}'}
@@ -746,10 +746,10 @@ class TestOllamaAuthSupport(parameterized.TestCase):
     payload = call_args.kwargs['json']
     options = payload['options']
 
-    self.assertEqual(payload.get('stop'), ['END'])
     self.assertNotIn(
-        'stop', options, 'stop should be at top level, not in options'
+        'stop', payload, 'stop should be in options, not at top level'
     )
+    self.assertEqual(options.get('stop'), ['END'])
     self.assertEqual(options.get('temperature'), 0.5)
     self.assertEqual(options.get('custom_param'), 'value')
 

@@ -482,8 +482,9 @@ class TestOllamaLanguageModel(absltest.TestCase):
     call_args = mock_post.call_args
     json_payload = call_args.kwargs["json"]
 
-    # Ollama expects 'stop' at top level, not in options
-    self.assertEqual(json_payload["stop"], ["\\n\\n", "END"])
+    # Ollama reads 'stop' from options, not from the top level
+    self.assertNotIn("stop", json_payload)
+    self.assertEqual(json_payload["options"]["stop"], ["\\n\\n", "END"])
     self.assertEqual(json_payload["options"]["top_p"], 0.9)
 
   @mock.patch("requests.post", autospec=True)
@@ -622,6 +623,60 @@ class TestOllamaLanguageModel(absltest.TestCase):
     self.assertIsNot(first._constraint, second._constraint)
     self.assertIsInstance(explicit_none._constraint, types.Constraint)
     self.assertIsNot(first._constraint, explicit_none._constraint)
+
+
+class TestOllamaStopOptions(absltest.TestCase):
+
+  @mock.patch("requests.post", autospec=True)
+  def test_ollama_stop_string_wrapped_in_options(self, mock_post):
+    """Verify a bare string stop is wrapped in a list inside options."""
+    mock_response = mock.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "response": '{"test": "value"}',
+        "done": True,
+    }
+    mock_post.return_value = mock_response
+
+    model = ollama.OllamaLanguageModel(
+        model_id="test-model",
+        stop="END",
+    )
+
+    list(model.infer(["Test prompt"]))
+
+    mock_post.assert_called_once()
+    json_payload = mock_post.call_args.kwargs["json"]
+
+    self.assertNotIn("stop", json_payload)
+    self.assertEqual(json_payload["options"]["stop"], ["END"])
+
+  @mock.patch.object(ollama.requests, "post", autospec=True)
+  def test_ollama_gpt_oss_chat_stop_in_options(self, mock_post):
+    """Verify stop goes to options on the GPT-OSS chat path too."""
+    mock_response = mock.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "message": {"content": '{"extractions": []}'},
+        "done": True,
+    }
+    mock_post.return_value = mock_response
+
+    model = ollama.OllamaLanguageModel(
+        model_id="gpt-oss:20b",
+        model_url="http://localhost:11434",
+        stop=["END"],
+    )
+
+    list(model.infer(["Test prompt"]))
+
+    mock_post.assert_called_once()
+    call_args = mock_post.call_args
+    json_payload = call_args.kwargs["json"]
+
+    self.assertEqual(call_args.args[0], "http://localhost:11434/api/chat")
+    self.assertNotIn("stop", json_payload)
+    self.assertEqual(json_payload["options"]["stop"], ["END"])
 
 
 class TestGeminiLanguageModel(absltest.TestCase):

@@ -251,6 +251,27 @@ class PromptAlignmentValidationTest(parameterized.TestCase):
     self.assertFalse(report.has_failed)
     self.assertFalse(report.has_non_exact)
 
+  def test_negative_example_without_extractions_is_valid(self):
+    """A few-shot example with `extractions=[]` teaches "extract nothing"."""
+    report = prompt_validation.validate_prompt_alignment(
+        [data.ExampleData(text="The meeting is at noon.", extractions=[])]
+    )
+
+    self.assertEmpty(report.issues)
+
+  def test_blank_extraction_text_is_reported_not_raised(self):
+    report = prompt_validation.validate_prompt_alignment([
+        data.ExampleData(
+            text="Take aspirin.",
+            extractions=[
+                data.Extraction(extraction_class="drug", extraction_text=" ")
+            ],
+        )
+    ])
+
+    self.assertLen(report.issues, 1)
+    self.assertTrue(report.has_failed)
+
   def test_multiple_examples_preserve_indices(self):
     examples = [
         data.ExampleData(  # Example 0: FAILS - "metformin" not in text

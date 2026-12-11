@@ -942,6 +942,12 @@ class WordAligner:
         )
     )
 
+    # No extraction text to align (e.g. a negative few-shot example with
+    # `extractions=[]`): return the groups as they are instead of letting
+    # _set_seqs reject the empty sequence.
+    if source_tokens and not extraction_tokens:
+      return [list(group) for group in extraction_groups]
+
     self._set_seqs(source_tokens, extraction_tokens)
 
     index_to_extraction_group = {}

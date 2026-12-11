@@ -705,6 +705,31 @@ class TestGeminiNoTextResponse(_MockClientTest):
     ):
       self.model._process_single_prompt('prompt', {})
 
+  def test_thought_only_max_tokens_raises_with_thinking_budget_hint(self):
+    self.mock_client.models.generate_content.return_value = (
+        genai.types.GenerateContentResponse(
+            candidates=[
+                genai.types.Candidate(
+                    finish_reason=genai.types.FinishReason.MAX_TOKENS,
+                    content=genai.types.Content(
+                        parts=[
+                            genai.types.Part(
+                                text='internal reasoning', thought=True
+                            )
+                        ]
+                    ),
+                )
+            ]
+        )
+    )
+
+    with self.assertRaisesRegex(
+        exceptions.InferenceRuntimeError,
+        r'finish_reason=MAX_TOKENS.*thinking tokens count against'
+        r' max_output_tokens',
+    ):
+      self.model._process_single_prompt('prompt', {})
+
   def test_empty_text_with_normal_stop_passes_through(self):
     self.mock_client.models.generate_content.return_value = (
         genai.types.GenerateContentResponse(

@@ -213,6 +213,13 @@ result = lx.extract(
 )
 ```
 
+#### Gemini 4 Model Notes
+
+When using Gemini 4 models (such as `gemini-4-hydrogen`), `GeminiLanguageModel` applies two model-scoped defaults:
+
+- **Thinking config**: Defaults `thinking_config` to `{"thinking_level": "low"}` for lower latency on structured extraction. Passing `thinking_config` replaces (does not merge with) this default. To omit `thinking_config` and use the server default, pass `language_model_params={"thinking_config": {}}` in `lx.extract()` (or `thinking_config=None` when instantiating `GeminiLanguageModel` or calling `infer()` directly). Thinking tokens count against `max_output_tokens`.
+- **Vertex AI location**: When `vertexai=True` and `project` is set without `location`, `location` defaults to `"global"` (overriding `GOOGLE_CLOUD_LOCATION`). Pass an explicit `location` to target a regional endpoint instead.
+
 ### Using the Factory for Advanced Control
 ```python
 # When you need explicit provider selection or advanced configuration

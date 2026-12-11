@@ -48,6 +48,9 @@ from langextract.core import exceptions
 
 _MIME_TYPE_JSON = "application/json"
 _DEFAULT_LOCATION = "us-central1"
+# GCS rejects "global" as a bucket location, so global Vertex AI batch jobs
+# store inputs, outputs, and cache objects in a regional bucket instead.
+_GLOBAL_BATCH_BUCKET_LOCATION = "us-central1"
 _EXT_JSON = ".json"
 _EXT_JSONL = ".jsonl"
 _KEY_IDX = "idx-"
@@ -255,6 +258,13 @@ def _get_project_location(
   return proj, loc
 
 
+def _resolve_bucket_location(location: str) -> str:
+  """Map a Vertex AI location to a valid GCS bucket location."""
+  if location.lower() == "global":
+    return _GLOBAL_BATCH_BUCKET_LOCATION
+  return location
+
+
 def _get_bucket_name(project: str | None, location: str) -> str:
   """Generate consistent GCS bucket name for batch operations.
 
@@ -350,6 +360,48 @@ def _encode_batch_tools(tools: Sequence[Any]) -> list[Any]:
   return encoded
 
 
+def _normalize_thinking_config(value: Any) -> dict[str, Any] | None:
+  """Validate and serialize thinking_config into Vertex AI REST JSON form.
+
+  Returns:
+    A non-empty camelCase dictionary, or None when no options are set.
+
+  Raises:
+    InferenceConfigError: If value is not a valid ThinkingConfig.
+  """
+  if value is None:
+    return None
+  try:
+    validated = genai.types.ThinkingConfig.model_validate(value)
+  except pydantic.ValidationError as e:
+    raise exceptions.InferenceConfigError(
+        f"Invalid thinking_config for Gemini Batch API: {e}"
+    ) from e
+  dumped = validated.model_dump(mode="json", by_alias=True, exclude_none=True)
+  return dumped or None
+
+
+def _normalize_gen_config(
+    gen_config: dict[str, Any] | None,
+) -> dict[str, Any]:
+  """Return a copy of gen_config with thinking_config normalized."""
+  if not gen_config:
+    return {}
+  result = dict(gen_config)
+  has_snake = "thinking_config" in result
+  has_camel = "thinkingConfig" in result
+  if has_snake and has_camel:
+    raise exceptions.InferenceConfigError(
+        "Specify only one of thinking_config or thinkingConfig."
+    )
+  if has_snake or has_camel:
+    raw = result.pop("thinking_config" if has_snake else "thinkingConfig")
+    normalized = _normalize_thinking_config(raw)
+    if normalized is not None:
+      result["thinking_config"] = normalized
+  return result
+
+
 def _build_request(
     prompt: str,
     schema_config: dict | None,
@@ -386,13 +438,14 @@ def _build_request(
       * generationConfig: Optional generation configuration and schema.
 
   Raises:
-    InferenceConfigError: If a tool cannot be sent through Vertex AI batch.
+    InferenceConfigError: If a tool or thinking_config cannot be sent through
+        Vertex AI batch.
   """
   request: dict[str, Any] = {
       "contents": [{"role": "user", "parts": [{"text": prompt}]}]
   }
 
-  effective_gen_config = dict(gen_config) if gen_config else {}
+  effective_gen_config = _normalize_gen_config(gen_config)
   gen_config_tools = effective_gen_config.pop("tools", None)
   effective_tools = tools if tools is not None else gen_config_tools
 
@@ -420,7 +473,8 @@ def _build_request(
     if effective_gen_config:
       for k, v in effective_gen_config.items():
         generation_config[_snake_to_camel(k)] = v
-    request["generationConfig"] = generation_config
+    if generation_config:
+      request["generationConfig"] = generation_config
 
   return request
 
@@ -476,12 +530,15 @@ def _submit_file(
         )
 
     project, location = _get_project_location(client, project, location)
-    bucket_name = _get_bucket_name(project, location)
+    bucket_location = _resolve_bucket_location(location)
+    bucket_name = _get_bucket_name(project, bucket_location)
     blob_name = f"batch-input/{display}-{uuid.uuid4().hex}.jsonl"
 
     storage_client = storage.Client(project=project)
     try:
-      bucket = storage_client.create_bucket(bucket_name, location=location)
+      bucket = storage_client.create_bucket(
+          bucket_name, location=bucket_location
+      )
       logging.info("Created GCS bucket: %s", bucket_name)
     except google_exceptions.Conflict:
       bucket = storage_client.bucket(bucket_name)
@@ -933,7 +990,7 @@ def infer_batch(
     model_id: str,
     prompts: Sequence[str],
     schema_config: dict | None,
-    gen_config: dict,
+    gen_config: dict | None,
     cfg: BatchConfig,
     system_instruction: str | None = None,
     safety_settings: Sequence[Any] | None = None,
@@ -973,8 +1030,8 @@ def infer_batch(
     RuntimeError: If batch job fails or individual items have errors
         (when cfg.ignore_item_errors is False).
     TimeoutError: If batch job doesn't complete within cfg.timeout seconds.
-    InferenceConfigError: If a tool cannot be sent through Vertex AI batch, or
-        if no Google Cloud project can be determined.
+    InferenceConfigError: If a tool or thinking_config cannot be sent through
+        Vertex AI batch, or if no Google Cloud project can be determined.
   """
   if not prompts:
     return []
@@ -986,6 +1043,10 @@ def infer_batch(
         " location='us-central1'). For Google AI API keys, batch mode is not"
         " currently supported."
     )
+
+  normalized_gen_config = (
+      _normalize_gen_config(gen_config) if gen_config is not None else None
+  )
 
   # Suppress verbose HTTP logs from underlying libraries
   std_logging.getLogger("google.auth.transport.requests").setLevel(
@@ -1003,7 +1064,8 @@ def infer_batch(
   display_base = f"langextract-batch-{int(time.time())}"
 
   project, location = _get_project_location(client, project, location)
-  bucket_name = _get_bucket_name(project, location)
+  bucket_location = _resolve_bucket_location(location)
+  bucket_name = _get_bucket_name(project, bucket_location)
 
   cache = GCSBatchCache(bucket_name, project) if cfg.enable_caching else None
   if cache:
@@ -1024,7 +1086,7 @@ def infer_batch(
           "model_id": model_id,
           "prompt": prompt,
           "system_instruction": system_instruction,
-          "gen_config": gen_config,
+          "gen_config": normalized_gen_config,
           "safety_settings": safety_settings,
           "tools": tools,
           "schema": schema_config,
@@ -1064,7 +1126,7 @@ def infer_batch(
         _build_request(
             p,
             schema_config,
-            gen_config,
+            normalized_gen_config,
             system_instruction,
             safety_settings,
             tools,
@@ -1124,7 +1186,7 @@ def infer_batch(
           "model_id": model_id,
           "prompt": prompt,
           "system_instruction": system_instruction,
-          "gen_config": gen_config,
+          "gen_config": normalized_gen_config,
           "safety_settings": safety_settings,
           "tools": tools,
           "schema": schema_config,

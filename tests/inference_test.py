@@ -25,11 +25,13 @@ from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
+from google.genai import types as genai_types
 import openai as openai_sdk
 from openai.resources import chat as chat_resources
 from openai.types import chat
 
 from langextract import exceptions
+import langextract as lx
 from langextract.core import base_model
 from langextract.core import data
 from langextract.core import types
@@ -1352,6 +1354,330 @@ class TestOpenAILanguageModel(absltest.TestCase):
     config = call_args.kwargs["config"]
 
     self.assertNotIn("candidate_count", config)
+
+
+class TestGemini4Defaults(parameterized.TestCase):
+  """Tests for Gemini 4 defaults, opt-outs, and Vertex AI location behavior."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="hydrogen", model_id="gemini-4-hydrogen", expected=True
+      ),
+      dict(testcase_name="neon", model_id="gemini-4-neon", expected=True),
+      dict(testcase_name="carbon", model_id="gemini-4-carbon", expected=True),
+      dict(testcase_name="bare_family", model_id="gemini-4", expected=True),
+      dict(
+          testcase_name="minor_version",
+          model_id="gemini-4.0-flash",
+          expected=True,
+      ),
+      dict(
+          testcase_name="models_prefix",
+          model_id="models/gemini-4-hydrogen",
+          expected=True,
+      ),
+      dict(
+          testcase_name="publishers_prefix",
+          model_id="publishers/google/models/gemini-4-neon",
+          expected=True,
+      ),
+      dict(
+          testcase_name="vertex_resource_path",
+          model_id=(
+              "projects/p/locations/global/publishers/google/models/"
+              "gemini-4-hydrogen"
+          ),
+          expected=True,
+      ),
+      dict(
+          testcase_name="gemini_3_5_flash",
+          model_id="gemini-3.5-flash",
+          expected=False,
+      ),
+      dict(
+          testcase_name="gemini_3_8_flash",
+          model_id="gemini-3.8-flash",
+          expected=False,
+      ),
+      dict(
+          testcase_name="gemini_40_not_4",
+          model_id="gemini-40-flash",
+          expected=False,
+      ),
+      dict(
+          testcase_name="uppercase_case_sensitive",
+          model_id="Gemini-4-hydrogen",
+          expected=False,
+      ),
+      dict(testcase_name="none_input", model_id=None, expected=False),
+      dict(testcase_name="non_str_input", model_id=4, expected=False),
+  )
+  def test_is_gemini_4_model(self, model_id, expected):
+    self.assertEqual(gemini._is_gemini_4_model(model_id), expected)
+
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_defaults_thinking_config_to_low(self, mock_client_class):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        api_key="test-key",
+    )
+    list(model.infer(["Extract entities"]))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertEqual(config["thinking_config"], {"thinking_level": "low"})
+
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_non_gemini_4_does_not_inject_thinking_config(
+      self, mock_client_class
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-3.5-flash",
+        api_key="test-key",
+    )
+    list(model.infer(["Extract entities"]))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertNotIn("thinking_config", config)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="dict_high",
+          override={"thinking_level": "high"},
+          expected={"thinking_level": "high"},
+      ),
+      dict(
+          testcase_name="dict_budget_replaces_default",
+          override={"thinking_budget": 512},
+          expected={"thinking_budget": 512},
+      ),
+      dict(
+          testcase_name="typed_thinking_config",
+          override=genai_types.ThinkingConfig(thinking_level="medium"),
+          expected=genai_types.ThinkingConfig(thinking_level="medium"),
+      ),
+  )
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_explicit_thinking_config_replaces_default(
+      self, mock_client_class, override, expected
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        api_key="test-key",
+        thinking_config=override,
+    )
+    list(model.infer(["Extract entities"]))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertEqual(config["thinking_config"], expected)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="none", opt_out=None),
+      dict(testcase_name="empty_dict", opt_out={}),
+      dict(testcase_name="all_none_dict", opt_out={"thinking_level": None}),
+      dict(
+          testcase_name="empty_typed",
+          opt_out=genai_types.ThinkingConfig(),
+      ),
+  )
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_init_opt_out_omits_thinking_config(
+      self, mock_client_class, opt_out
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        api_key="test-key",
+        thinking_config=opt_out,
+    )
+    list(model.infer(["Extract entities"]))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertNotIn("thinking_config", config)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="runtime_none", runtime_value=None),
+      dict(testcase_name="runtime_empty_dict", runtime_value={}),
+      dict(
+          testcase_name="runtime_empty_typed",
+          runtime_value=genai_types.ThinkingConfig(),
+      ),
+  )
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_runtime_clears_default_thinking_config(
+      self, mock_client_class, runtime_value
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        api_key="test-key",
+    )
+    list(model.infer(["Extract entities"], thinking_config=runtime_value))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertNotIn("thinking_config", config)
+
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_non_gemini_4_runtime_none_clears_constructor_thinking_config(
+      self, mock_client_class
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": []}'
+    )
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-3.5-flash",
+        api_key="test-key",
+        thinking_config={"thinking_budget": 0},
+    )
+    list(model.infer(["Extract entities"], thinking_config=None))
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertNotIn("thinking_config", config)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="omitted_uses_low_default",
+          language_model_params=None,
+          expected_thinking_config={"thinking_level": "low"},
+      ),
+      dict(
+          testcase_name="empty_dict_opts_out",
+          language_model_params={"thinking_config": {}},
+          expected_thinking_config=None,
+      ),
+      dict(
+          testcase_name="empty_typed_opts_out",
+          language_model_params={
+              "thinking_config": genai_types.ThinkingConfig()
+          },
+          expected_thinking_config=None,
+      ),
+      dict(
+          testcase_name="explicit_high_wins",
+          language_model_params={"thinking_config": {"thinking_level": "high"}},
+          expected_thinking_config={"thinking_level": "high"},
+      ),
+      dict(
+          testcase_name="none_stripped_by_extract_keeps_low_default",
+          language_model_params={"thinking_config": None},
+          expected_thinking_config={"thinking_level": "low"},
+      ),
+  )
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_extract_gemini_4_thinking_config_spellings(
+      self, mock_client_class, language_model_params, expected_thinking_config
+  ):
+    mock_client = mock_client_class.return_value
+    mock_client.models.generate_content.return_value = mock.Mock(
+        text='{"extractions": [{"person": "Alice"}]}'
+    )
+    examples = [
+        data.ExampleData(
+            text="Bob works in Paris.",
+            extractions=[
+                data.Extraction(
+                    extraction_class="person", extraction_text="Bob"
+                )
+            ],
+        )
+    ]
+
+    lx.extract(
+        text_or_documents="Alice works in London.",
+        prompt_description="Extract person names.",
+        examples=examples,
+        model_id="gemini-4-hydrogen",
+        api_key="test-key",
+        language_model_params=language_model_params,
+        show_progress=False,
+    )
+
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    self.assertEqual(config.get("thinking_config"), expected_thinking_config)
+
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_vertexai_defaults_location_to_global(
+      self, mock_client_class
+  ):
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        vertexai=True,
+        project="test-project",
+    )
+
+    self.assertEqual(model.location, "global")
+    mock_client_class.assert_called_once_with(
+        api_key=None,
+        vertexai=True,
+        credentials=None,
+        project="test-project",
+        location="global",
+        http_options=None,
+    )
+
+  @mock.patch("google.genai.Client", autospec=True)
+  def test_gemini_4_vertexai_preserves_explicit_location(
+      self, mock_client_class
+  ):
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        vertexai=True,
+        project="test-project",
+        location="us-central1",
+    )
+
+    self.assertEqual(model.location, "us-central1")
+    mock_client_class.assert_called_once_with(
+        api_key=None,
+        vertexai=True,
+        credentials=None,
+        project="test-project",
+        location="us-central1",
+        http_options=None,
+    )
+
+  def test_gemini_4_vertexai_still_requires_project(self):
+    with self.assertRaisesRegex(
+        exceptions.InferenceConfigError, "requires both project and location"
+    ):
+      gemini.GeminiLanguageModel(
+          model_id="gemini-4-hydrogen",
+          vertexai=True,
+      )
+
+  def test_non_gemini_4_vertexai_still_requires_location(self):
+    with self.assertRaisesRegex(
+        exceptions.InferenceConfigError, "requires both project and location"
+    ):
+      gemini.GeminiLanguageModel(
+          model_id="gemini-3.5-flash",
+          vertexai=True,
+          project="test-project",
+      )
 
 
 if __name__ == "__main__":

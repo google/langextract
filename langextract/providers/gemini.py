@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping, Sequence
 import concurrent.futures
 import dataclasses
 import importlib
@@ -25,7 +26,7 @@ import numbers
 import random
 import re
 import time
-from typing import Any, Final, Iterator, Sequence
+from typing import Any, Final
 
 from absl import logging
 from google.genai import types as genai_types
@@ -42,6 +43,12 @@ from langextract.providers import schemas
 
 _DEFAULT_MODEL_ID = 'gemini-3.5-flash'
 _DEFAULT_LOCATION = 'us-central1'
+# Gemini 4 models on Vertex AI are served on the global endpoint.
+_GEMINI_4_DEFAULT_LOCATION = 'global'
+# Anchored so 'gemini-40-*' is not treated as Gemini 4.
+_GEMINI_4_MODEL_RE = re.compile(r'^gemini-4(?:[-.]|$)')
+# Lower default reasoning effort keeps Gemini 4 extraction latency low.
+_GEMINI_4_DEFAULT_THINKING_LEVEL = 'low'
 _MIME_TYPE_JSON = 'application/json'
 
 _DEFAULT_MAX_RETRIES = 3
@@ -58,6 +65,32 @@ _RETRYABLE_MESSAGE_RE = re.compile(
     r'|temporarily unavailable|timeout|connection reset',
     re.IGNORECASE,
 )
+
+
+def _is_gemini_4_model(model_id: str | None) -> bool:
+  """Return True if `model_id` refers to a Gemini 4 family model."""
+  if not isinstance(model_id, str):
+    return False
+  return bool(_GEMINI_4_MODEL_RE.match(model_id.rsplit('/', maxsplit=1)[-1]))
+
+
+def _is_empty_thinking_config(value: Any) -> bool:
+  """Return True if `value` is a thinking_config with no options set."""
+  if isinstance(value, Mapping):
+    return all(v is None for v in value.values())
+  if isinstance(value, genai_types.ThinkingConfig):
+    return not value.model_dump(mode='json', by_alias=True, exclude_none=True)
+  return False
+
+
+def _strip_empty_config_values(config: Mapping[str, Any]) -> dict[str, Any]:
+  """Drop None markers and empty thinking_config before sending to the SDK."""
+  cleaned = {key: value for key, value in config.items() if value is not None}
+  if 'thinking_config' in cleaned and _is_empty_thinking_config(
+      cleaned['thinking_config']
+  ):
+    cleaned.pop('thinking_config')
+  return cleaned
 
 
 def _is_non_bool_integral(value: Any) -> bool:
@@ -101,8 +134,8 @@ def _has_sdk_retry_options(http_options: Any) -> bool:
 
 _MAX_TOKENS_HINT: Final[str] = (
     ' The output token budget was exhausted before any text was emitted;'
-    ' consider raising max_output_tokens (thinking models may consume the'
-    ' budget on reasoning before any text is produced).'
+    ' thinking tokens count against max_output_tokens, so consider raising'
+    ' max_output_tokens or lowering the thinking level or budget.'
 )
 
 _TRUNCATED_OUTPUT_WARNING: Final[str] = (
@@ -171,6 +204,7 @@ _GENERATION_CONFIG_KEYS: Final[tuple[str, ...]] = (
     'max_output_tokens',
     'top_p',
     'top_k',
+    'thinking_config',
 )
 
 _API_CONFIG_KEYS: Final[set[str]] = {
@@ -183,7 +217,6 @@ _API_CONFIG_KEYS: Final[set[str]] = {
     'tools',
     'stop_sequences',
     'candidate_count',
-    'thinking_config',
 }
 
 
@@ -270,7 +303,9 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
       vertexai: Whether to use Vertex AI instead of API key authentication.
       credentials: Optional Google auth credentials for Vertex AI.
       project: Google Cloud project ID for Vertex AI.
-      location: Vertex AI location (e.g., 'global', 'us-central1').
+      location: Vertex AI location (e.g., 'global', 'us-central1'). For Gemini 4
+        models with vertexai=True and project set, defaults to 'global' when
+        omitted, overriding GOOGLE_CLOUD_LOCATION.
       http_options: Optional HTTP options for the client (e.g., for VPC endpoints).
       gemini_schema: Optional schema for structured output.
       format_type: Output format (JSON or YAML).
@@ -287,8 +322,12 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
         forwarded to the API, including generation settings
         (max_output_tokens, top_p, top_k), response schemas, tools, safety
         settings, stop sequences, candidate count, system instructions, and
-        thinking_config. See https://ai.google.dev/api/generate-content for
-        details.
+        thinking_config. For Gemini 4 models, thinking_config defaults to
+        {'thinking_level': 'low'}; passing thinking_config replaces (does not
+        merge with) the default. Pass thinking_config={} (works via
+        lx.extract()) or thinking_config=None (direct constructor or infer())
+        to omit thinking_config and use the server default. See
+        https://ai.google.dev/api/generate-content for details.
     """
     try:
       # pylint: disable=import-outside-toplevel
@@ -345,6 +384,14 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     batch_cfg_dict = kwargs.pop('batch', None)
     self._batch_cfg = gemini_batch.BatchConfig.from_dict(batch_cfg_dict)
 
+    if (
+        self.vertexai
+        and self.project
+        and not self.location
+        and _is_gemini_4_model(self.model_id)
+    ):
+      self.location = _GEMINI_4_DEFAULT_LOCATION
+
     if not self.api_key and not self.vertexai:
       raise exceptions.InferenceConfigError(
           'Gemini models require either:\n  - An API key via api_key parameter'
@@ -364,11 +411,11 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
 
     self._client = genai.Client(
         api_key=self.api_key,
-        vertexai=vertexai,
-        credentials=credentials,
-        project=project,
-        location=location,
-        http_options=http_options,
+        vertexai=self.vertexai,
+        credentials=self.credentials,
+        project=self.project,
+        location=self.location,
+        http_options=self.http_options,
     )
 
     super().__init__(
@@ -377,6 +424,13 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     self._extra_kwargs = {
         k: v for k, v in (kwargs or {}).items() if k in _API_CONFIG_KEYS
     }
+    if (
+        _is_gemini_4_model(self.model_id)
+        and 'thinking_config' not in self._extra_kwargs
+    ):
+      self._extra_kwargs['thinking_config'] = {
+          'thinking_level': _GEMINI_4_DEFAULT_THINKING_LEVEL
+      }
     # Route through apply_schema so self._schema stays in sync and
     # apply_output_schema() can detect the pre-configured schema.
     if gemini_schema is not None:
@@ -447,13 +501,9 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           for key, value in self.gemini_schema.to_provider_config().items():
             call_config.setdefault(key, value)
 
-        # Generation-setting None markers suppress constructor fallbacks above
-        # but must not reach the SDK.
-        call_config = {
-            key: value
-            for key, value in call_config.items()
-            if value is not None
-        }
+        # Generation-setting None markers and empty thinking_config suppress
+        # constructor fallbacks above but must not reach the SDK.
+        call_config = _strip_empty_config_values(call_config)
         response = self._client.models.generate_content(
             model=self.model_id, contents=prompt, config=call_config
         )
@@ -546,10 +596,9 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
               if self.gemini_schema
               else None
           )
-          # None markers implement clearing but must not reach the batch SDK.
-          batch_config = {
-              key: value for key, value in config.items() if value is not None
-          }
+          # None markers and empty thinking_config implement clearing/opt-out
+          # but must not reach the batch SDK.
+          batch_config = _strip_empty_config_values(config)
           # Schema fields use the separate schema_config argument; keep
           # caller-supplied ones when no gemini_schema is attached.
           caller_schema_config = {

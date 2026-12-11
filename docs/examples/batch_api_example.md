@@ -84,6 +84,8 @@ results = lx.extract(
 The library automatically creates and manages a GCS bucket for you, named:
 `langextract-{project}-{location}-batch`
 
+> **Note for Gemini 4 models**: Gemini 4 models on Vertex AI use `location="global"` (automatically defaulted when `vertexai=True` and `project` is set without `location`). Because Cloud Storage does not accept `"global"` as a bucket location, global batch jobs store inputs, outputs, and cache entries in `langextract-{project}-us-central1-batch`.
+
 Inside this bucket, data is organized as follows:
 
 - **Input**: `batch-input/{job_name}.jsonl`

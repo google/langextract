@@ -2421,6 +2421,35 @@ class RegenerationAndPackagingTest(_CreateProviderPluginTestBase):
     )
     self.assertIn("EXTRACT_COMPLETED", extract.stdout)
 
+  def test_cp1252_console_encoding_does_not_raise(self):
+    work_dir = pathlib.Path(self._make_tempdir())
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT_PATH),
+            "CpTest",
+            "--no-install",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=str(work_dir),
+        env=env,
+    )
+    self.assertEqual(
+        proc.returncode,
+        0,
+        msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+    )
+    test_script = (work_dir / "langextract-cptest" / "test_plugin.py").read_text(
+        encoding="utf-8"
+    )
+    self.assertIn("reconfigure", test_script)
+
 
 if __name__ == "__main__":
   absltest.main()

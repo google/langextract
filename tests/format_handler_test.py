@@ -306,6 +306,31 @@ class NonGeminiModelParsingTest(parameterized.TestCase):
     self.assertLen(parsed, 1)
     self.assertEqual(parsed[0]["person"], "John Smith")
 
+  def test_yaml_preserves_plain_scalars_as_strings(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=False,
+    )
+    yaml_output = textwrap.dedent("""\
+        extractions:
+          - answer: no
+            answer_index: 1
+            time: 12:30
+            code: 010
+            date: 2024-01-15
+            date_attributes:
+              when: 2024-01-15""")
+    parsed = handler.parse_output(yaml_output)
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["answer"], "no")
+    self.assertEqual(parsed[0]["answer_index"], 1)
+    self.assertEqual(parsed[0]["time"], "12:30")
+    self.assertEqual(parsed[0]["code"], "010")
+    self.assertEqual(parsed[0]["date"], "2024-01-15")
+    self.assertEqual(parsed[0]["date_attributes"]["when"], "2024-01-15")
+
   @parameterized.named_parameters(
       dict(
           testcase_name="yaml_string",

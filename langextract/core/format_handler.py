@@ -46,6 +46,35 @@ _FENCE_RE = re.compile(
 _THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
 
 
+class _ExtractionYamlLoader(yaml.SafeLoader):
+  """Safe YAML loader that keeps plain bool/date/sexagesimal/octal as str."""
+
+
+# Keep plain decimal ints (e.g. extraction index fields) as int while leaving
+# YAML 1.1 booleans (no/yes/on/off), dates (2024-01-15), sexagesimal (12:30),
+# and leading-zero octals (010) as strings.
+_DECIMAL_INT_RE = re.compile(r"^(?:[-+]?(?:0|[1-9][0-9_]*))$")
+
+_ExtractionYamlLoader.yaml_implicit_resolvers = {
+    key: [
+        (tag, regexp)
+        for tag, regexp in resolvers
+        if tag
+        not in (
+            "tag:yaml.org,2002:bool",
+            "tag:yaml.org,2002:timestamp",
+            "tag:yaml.org,2002:int",
+        )
+    ]
+    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ExtractionYamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int",
+    _DECIMAL_INT_RE,
+    list("-+0123456789"),
+)
+
+
 def _normalize_format_type(
     format_type: data.FormatType | str | None,
 ) -> data.FormatType:
@@ -280,7 +309,7 @@ class FormatHandler:
     """Parse content, retrying without <think> tags on failure."""
     try:
       if self.format_type == data.FormatType.YAML:
-        return yaml.safe_load(content)
+        return yaml.load(content, Loader=_ExtractionYamlLoader)
       return json.loads(content)
     except (yaml.YAMLError, json.JSONDecodeError):
       if strict:
@@ -289,7 +318,7 @@ class FormatHandler:
       if _THINK_TAG_RE.search(content):
         stripped = _THINK_TAG_RE.sub("", content).strip()
         if self.format_type == data.FormatType.YAML:
-          return yaml.safe_load(stripped)
+          return yaml.load(stripped, Loader=_ExtractionYamlLoader)
         return json.loads(stripped)
       raise
 

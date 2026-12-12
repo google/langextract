@@ -1465,6 +1465,42 @@ class CrossChunkContextTest(absltest.TestCase):
     self.assertNotIn("Doc1", doc2_chunk1_prompt)
     self.assertNotIn("Doc1", doc2_chunk2_prompt)
 
+  def test_drops_saved_context_for_finished_documents(self):
+    created_builders: list[prompting.ContextAwarePromptBuilder] = []
+    orig_cls = prompting.ContextAwarePromptBuilder
+
+    class SpyBuilder(orig_cls):
+
+      def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        created_builders.append(self)
+
+    docs = [
+        data.Document(document_id="doc1", text="First document text."),
+        data.Document(document_id="doc2", text="Second document text."),
+        data.Document(document_id="doc3", text="Third document text."),
+    ]
+    self.mock_language_model.infer.return_value = [
+        [types.ScoredOutput(output="```yaml\nextractions: []\n```")]
+    ]
+    with mock.patch.object(
+        annotation.prompting, "ContextAwarePromptBuilder", SpyBuilder
+    ):
+      results = list(
+          self.annotator.annotate_documents(
+              docs,
+              resolver=resolver_lib.Resolver(format_type=data.FormatType.YAML),
+              max_char_buffer=100,
+              batch_length=1,
+              context_window_chars=10,
+              show_progress=False,
+          )
+      )
+
+    self.assertLen(results, 3)
+    self.assertLen(created_builders, 1)
+    self.assertEmpty(created_builders[0]._prev_chunk_by_doc_id)
+
 
 if __name__ == "__main__":
   absltest.main()

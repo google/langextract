@@ -148,6 +148,43 @@ class FormatModeSchemaTest(absltest.TestCase):
         msg="Different examples should produce same config for Ollama",
     )
 
+  def test_sync_with_provider_kwargs_prefers_format_type_over_default_format(
+      self,
+  ):
+    """Explicit format_type=YAML must not be overwritten by default format='json'."""
+    format_schema = schema.FormatModeSchema()
+    kwargs = format_schema.to_provider_config()
+    kwargs["format_type"] = data.FormatType.YAML
+    format_schema.sync_with_provider_kwargs(kwargs)
+
+    self.assertEqual(format_schema.format_type, data.FormatType.YAML)
+    self.assertEqual(format_schema.to_provider_config(), {"format": "yaml"})
+    self.assertFalse(format_schema.requires_raw_output)
+
+  def test_factory_create_model_with_yaml_format_type_preserves_schema_format(
+      self,
+  ):
+    """factory.create_model with format_type=YAML keeps FormatModeSchema in YAML."""
+    examples = [
+        data.ExampleData(
+            text="Text",
+            extractions=[
+                data.Extraction(extraction_class="cls", extraction_text="Text")
+            ],
+        )
+    ]
+    model = factory.create_model(
+        factory.ModelConfig(
+            model_id="gemma2:2b",
+            provider_kwargs={"format_type": data.FormatType.YAML},
+        ),
+        examples=examples,
+        use_schema_constraints=True,
+    )
+    self.assertIsNotNone(model.schema)
+    self.assertEqual(model.schema.format_type, data.FormatType.YAML)
+    self.assertFalse(model.schema.requires_raw_output)
+
 
 class OllamaFormatParameterTest(absltest.TestCase):
   """Tests for Ollama format parameter handling."""

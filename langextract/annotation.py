@@ -405,7 +405,15 @@ class Annotator:
         # Avoid retaining these prompts while constructing the next batch.
         del prompts
 
-        for text_chunk, scored_outputs in zip(batch, outputs):
+        try:
+          chunk_outputs = list(zip(batch, outputs, strict=True))
+        except ValueError as value_error:
+          raise exceptions.InferenceOutputError(
+              f"Number of inference results ({len(outputs)}) does not match"
+              f" number of input chunks ({len(batch)})."
+          ) from value_error
+
+        for text_chunk, scored_outputs in chunk_outputs:
           if not isinstance(scored_outputs, list):
             scored_outputs = list(scored_outputs)
           if not scored_outputs:

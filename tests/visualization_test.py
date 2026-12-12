@@ -219,6 +219,54 @@ class VisualizationTest(absltest.TestCase):
     self.assertEqual(embedded_data[0]["text"], _MARKUP_TEXT)
     self.assertEqual(embedded_data[0]["class"], _MARKUP_CLASS)
 
+  def test_build_highlighted_text_crossing_spans_preserve_exact_ranges(self):
+    """Crossing spans split cleanly so each data-idx covers its exact text."""
+    from html.parser import HTMLParser
+
+    text = "Take aspirin 500 mg daily."
+    dose = data.Extraction(
+        extraction_class="dose",
+        extraction_text="aspirin 500 mg",
+        char_interval=data.CharInterval(start_pos=5, end_pos=19),
+    )
+    schedule = data.Extraction(
+        extraction_class="schedule",
+        extraction_text="500 mg daily",
+        char_interval=data.CharInterval(start_pos=13, end_pos=25),
+    )
+    color_map = {"dose": "#d2e3fc", "schedule": "#ceead6"}
+
+    rendered = visualization._build_highlighted_text(
+        text, [dose, schedule], color_map
+    )
+
+    class _SpanTextCollector(HTMLParser):
+
+      def __init__(self):
+        super().__init__()
+        self.stack: list[str] = []
+        self.by_idx: dict[str, list[str]] = {}
+
+      def handle_starttag(self, tag, attrs):
+        if tag == "span":
+          idx = dict(attrs).get("data-idx", "")
+          self.stack.append(idx)
+
+      def handle_endtag(self, tag):
+        if tag == "span" and self.stack:
+          self.stack.pop()
+
+      def handle_data(self, content):
+        for idx in self.stack:
+          self.by_idx.setdefault(idx, []).append(content)
+
+    collector = _SpanTextCollector()
+    collector.feed(rendered)
+
+    self.assertEqual(collector.stack, [])
+    self.assertEqual("".join(collector.by_idx["0"]), "aspirin 500 mg")
+    self.assertEqual("".join(collector.by_idx["1"]), "500 mg daily")
+
 
 if __name__ == "__main__":
   absltest.main()

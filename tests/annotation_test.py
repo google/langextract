@@ -968,6 +968,41 @@ class AnnotatorMultiPassTest(absltest.TestCase):
 
     self.assertEqual(self.mock_language_model.infer.call_count, 2)
 
+  def test_mismatched_inference_results_and_input_chunks(self):
+    """Test that mismatched inference results and input chunks raises an error."""
+    text = "Patient John Smith has diabetes and takes insulin daily."
+
+    # Mock the model to return fewer results than input chunks (two chunks but
+    # only one scored output).
+    self.mock_language_model.infer.side_effect = lambda batch_prompts, **kwargs: [
+        [
+            types.ScoredOutput(
+                score=1.0,
+                output=textwrap.dedent(f"""\
+              ```yaml
+              {data.EXTRACTIONS_KEY}:
+              - patient: "John Smith"
+                patient_index: 1
+              ```"""),
+            )
+        ]
+    ]
+
+    resolver = resolver_lib.Resolver(
+        format_type=data.FormatType.YAML,
+        extraction_index_suffix=resolver_lib.DEFAULT_INDEX_SUFFIX,
+    )
+
+    with self.assertRaises(exceptions.InferenceOutputError):
+      self.annotator.annotate_text(
+          text,
+          resolver=resolver,
+          extraction_passes=1,
+          debug=False,
+          max_char_buffer=1,
+          batch_length=2,
+      )
+
   def test_multipass_extraction_overlapping(self):
     """Test multi-pass extraction with overlapping extractions (first pass wins)."""
     text = "Dr. Smith prescribed aspirin."

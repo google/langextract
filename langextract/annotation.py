@@ -351,6 +351,7 @@ class Annotator:
         )
         per_doc.pop(document_id, None)
         doc_text_by_id.pop(document_id, None)
+        prompt_builder.drop_document_context(document_id)
         next_emit_idx += 1
 
     chunk_iter = _document_chunk_iterator(

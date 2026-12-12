@@ -274,3 +274,7 @@ class ContextAwarePromptBuilder(PromptBuilder):
     """
     if self._context_window_chars:
       self._prev_chunk_by_doc_id[document_id] = chunk_text
+
+  def drop_document_context(self, document_id: str) -> None:
+    """Removes stored context for a completed document."""
+    self._prev_chunk_by_doc_id.pop(document_id, None)

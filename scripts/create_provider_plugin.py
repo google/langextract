@@ -43,6 +43,17 @@ import re
 import shlex
 import subprocess
 import sys
+
+
+def _configure_stdio() -> None:
+  """Reconfigure stdout/stderr to avoid UnicodeEncodeError on legacy consoles."""
+  for stream in (sys.stdout, sys.stderr):
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+      try:
+        reconfigure(encoding="utf-8", errors="replace")
+      except (OSError, ValueError):
+        reconfigure(errors="replace")
 import tempfile
 import textwrap
 
@@ -716,6 +727,14 @@ def create_test_script(
   import os
   import re
   import sys
+
+  for _stream in (sys.stdout, sys.stderr):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(_reconfigure):
+      try:
+        _reconfigure(encoding="utf-8", errors="replace")
+      except (OSError, ValueError):
+        _reconfigure(errors="replace")
 
   # Test the INSTALLED plugin, never the adjacent source tree: drop this
   # script's directory from the import path so an uninstalled plugin
@@ -1491,6 +1510,7 @@ def print_completion_summary(with_schema: bool) -> None:
 
 def main():
   """Main entry point for the provider plugin generator."""
+  _configure_stdio()
   args = parse_arguments()
 
   package_name = args.package_name or args.provider_name.lower()

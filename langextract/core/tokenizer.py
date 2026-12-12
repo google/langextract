@@ -148,13 +148,12 @@ class TokenizedText:
 _LETTERS_PATTERN = r"[^\W\d_]+"
 _DIGITS_PATTERN = r"\d+"
 # Group identical symbols (e.g. "!!") but split mixed ones.
-_SYMBOLS_PATTERN = r"([^\w\s]|_)\1*"
+_SYMBOLS_PATTERN = r"(?P<sym>[^\w\s]|_)(?P=sym)*"
 _END_OF_SENTENCE_PATTERN = regex.compile(r"[.?!。！？\u0964][\"'”’»)\]}]*$")
 
 _TOKEN_PATTERN = regex.compile(
-    rf"{_LETTERS_PATTERN}|{_DIGITS_PATTERN}|{_SYMBOLS_PATTERN}"
+    rf"(?P<word>{_LETTERS_PATTERN})|(?P<number>{_DIGITS_PATTERN})|(?P<punct>{_SYMBOLS_PATTERN})"
 )
-_WORD_PATTERN = regex.compile(rf"(?:{_LETTERS_PATTERN}|{_DIGITS_PATTERN})\Z")
 
 # Abbreviations that do not end sentences.
 # TODO: Evaluate removal for large-context use cases.
@@ -202,27 +201,29 @@ class RegexTokenizer(Tokenizer):
     previous_end = 0
     for token_index, match in enumerate(_TOKEN_PATTERN.finditer(text)):
       start_pos, end_pos = match.span()
-      matched_text = match.group()
-      token = Token(
-          index=token_index,
-          char_interval=CharInterval(start_pos=start_pos, end_pos=end_pos),
-          token_type=TokenType.WORD,
-          first_token_after_newline=False,
-      )
+      lastgroup = match.lastgroup
+      if lastgroup == "number":
+        token_type = TokenType.NUMBER
+      elif lastgroup == "word":
+        token_type = TokenType.WORD
+      else:
+        token_type = TokenType.PUNCTUATION
+      first_token_after_newline = False
       if token_index > 0:
         # Optimization: Check gap without slicing.
         has_newline = text.find("\n", previous_end, start_pos) != -1
         if not has_newline:
           has_newline = text.find("\r", previous_end, start_pos) != -1
         if has_newline:
-          token.first_token_after_newline = True
-      if regex.fullmatch(_DIGITS_PATTERN, matched_text):
-        token.token_type = TokenType.NUMBER
-      elif _WORD_PATTERN.fullmatch(matched_text):
-        token.token_type = TokenType.WORD
-      else:
-        token.token_type = TokenType.PUNCTUATION
-      tokenized.tokens.append(token)
+          first_token_after_newline = True
+      tokenized.tokens.append(
+          Token(
+              index=token_index,
+              char_interval=CharInterval(start_pos=start_pos, end_pos=end_pos),
+              token_type=token_type,
+              first_token_after_newline=first_token_after_newline,
+          )
+      )
       previous_end = end_pos
     return tokenized
 

@@ -38,7 +38,7 @@ jobs:
               username: prAuthor
             });
 
-            const isMaintainer = ['admin', 'maintain'].includes(authorPermission.permission);
+            const isMaintainer = ['admin', 'maintain'].includes(authorPermission.role_name);
 
             // Get every file changed in the PR (all pages, not just the first 30)
             const files = await github.paginate(github.rest.pulls.listFiles, {

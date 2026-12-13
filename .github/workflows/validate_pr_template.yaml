@@ -59,7 +59,7 @@ jobs:
                 owner, repo, username: actor
               });
 
-              const permission = data.permission; // admin|maintain|write|triage|read|none
+              const permission = data.role_name || 'none'; // admin|maintain|write|triage|read|none
               console.log(`Actor ${actor} has permission level: ${permission}`);
 
               // Check if user has write+ permissions

@@ -612,6 +612,17 @@ class TestOllamaLanguageModel(absltest.TestCase):
           "Timeout from constructor should flow through infer()",
       )
 
+  def test_default_constraint_is_not_shared_across_instances(self):
+    first = ollama.OllamaLanguageModel(model_id="test-model")
+    second = ollama.OllamaLanguageModel(model_id="test-model")
+    explicit_none = ollama.OllamaLanguageModel(
+        model_id="test-model", constraint=None
+    )
+
+    self.assertIsNot(first._constraint, second._constraint)
+    self.assertIsInstance(explicit_none._constraint, types.Constraint)
+    self.assertIsNot(first._constraint, explicit_none._constraint)
+
 
 class TestGeminiLanguageModel(absltest.TestCase):
 

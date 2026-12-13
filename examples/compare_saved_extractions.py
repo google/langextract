@@ -112,8 +112,8 @@ def compare_documents(
 
     unmatched_new = [
         item
-        for items in new_by_signature.values()
-        for item in items
+        for signature in sorted(new_by_signature)
+        for item in new_by_signature[signature]
     ]
 
     # Pair remaining extractions at the same interval as changes. Any

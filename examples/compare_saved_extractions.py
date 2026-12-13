@@ -152,9 +152,9 @@ def compare_files(before_path: Path, after_path: Path) -> dict[str, Any]:
 
   if before_documents.keys() != after_documents.keys():
     raise ValueError(
-        "The JSONL files must contain the same document IDs. "
-        f"Only before: {sorted(before_documents.keys() - after_documents.keys())}; "
-        f"only after: {sorted(after_documents.keys() - before_documents.keys())}"
+        "The JSONL files must contain the same document IDs. Only before:"
+        f" {sorted(before_documents.keys() - after_documents.keys())}; only"
+        f" after: {sorted(after_documents.keys() - before_documents.keys())}"
     )
 
   report = []

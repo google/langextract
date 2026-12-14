@@ -41,6 +41,7 @@ from langextract.core import exceptions
 from langextract.core import format_handler as fh
 from langextract.core import schema
 from langextract.core import tokenizer as tokenizer_lib
+from langextract.core import unicode_utils
 
 
 class LcsSpan(typing.NamedTuple):
@@ -479,7 +480,9 @@ class Resolver(AbstractResolver):
     returning a list of lists of tuples (extraction_class: str, extraction_text:
     str). Values made only of whitespace, control, or format characters (such
     as zero-width spaces) are skipped because they have no text to ground in
-    the source.
+    the source. Extraction text and attribute values are additionally normalized
+    so that CJK radicals and strokes are mapped to their equivalent unified
+    ideographs (see langextract.core.unicode_utils).
 
     Args:
         extraction_data: A list of dictionaries. Each dictionary contains pairs
@@ -539,6 +542,13 @@ class Resolver(AbstractResolver):
         if not isinstance(extraction_value, str):
           extraction_value = str(extraction_value)
 
+        # Map CJK radical/stroke variants (e.g. ⻬ U+2EEC) to their
+        # equivalent unified ideographs (e.g. 齐 U+9F50) so stored
+        # extractions match the standard forms used downstream.
+        extraction_value = unicode_utils.normalize_equivalent_ideographs(
+            extraction_value
+        )
+
         if _is_blank(extraction_value):
           # No text to ground in the source; treat it like an omitted key.
           logging.debug(
@@ -561,6 +571,10 @@ class Resolver(AbstractResolver):
         if attributes_suffix:
           attributes_key = extraction_class + attributes_suffix
           attributes = group.get(attributes_key, None)
+          if attributes is not None:
+            attributes = unicode_utils.normalize_equivalent_ideographs_in_data(
+                attributes
+            )
 
         processed_extractions.append(
             data.Extraction(

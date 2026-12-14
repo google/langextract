@@ -23,6 +23,7 @@ from absl.testing import parameterized
 from langextract import prompting
 from langextract import resolver
 from langextract.core import data
+from langextract.core import exceptions
 from langextract.core import format_handler
 
 
@@ -369,6 +370,104 @@ class NonGeminiModelParsingTest(parameterized.TestCase):
       format_handler.FormatHandler(format_type="xml")
     with self.assertRaises(TypeError):
       format_handler.FormatHandler(format_type=123)  # type: ignore[arg-type]
+
+
+class LenientJsonParsingTest(parameterized.TestCase):
+  """Best-effort JSON repairs for slightly malformed model output (#222)."""
+
+  def _handler(self, **kwargs) -> format_handler.FormatHandler:
+    defaults = dict(
+        format_type=data.FormatType.JSON,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=False,
+    )
+    defaults.update(kwargs)
+    return format_handler.FormatHandler(**defaults)
+
+  def test_trailing_comma_is_repaired(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"Alice",}]}'
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Alice")
+
+  def test_repeated_trailing_commas_are_repaired(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"Alice",},{"note":"x",},]}'
+    )
+    self.assertLen(parsed, 2)
+    self.assertEqual(parsed[0]["person"], "Alice")
+    self.assertEqual(parsed[1]["note"], "x")
+
+  def test_unescaped_quotes_inside_values_are_repaired(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"He said "hello" loudly"}]}'
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], 'He said "hello" loudly')
+
+  def test_prose_around_payload_is_stripped(self):
+    parsed = self._handler().parse_output(
+        "Here is the result:\n"
+        '{"extractions":[{"person":"Bob"}]}\n'
+        "Hope that helps!"
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Bob")
+
+  def test_control_characters_inside_strings_are_tolerated(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"Alice\nSmith"}]}'
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Alice\nSmith")
+
+  def test_comma_inside_string_value_survives_trailing_comma_repair(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"Smith, John",}]}'
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Smith, John")
+
+  def test_valid_escapes_are_preserved(self):
+    parsed = self._handler().parse_output(
+        '{"extractions":[{"person":"He \\"said\\" \\"hi\\"",'
+        ' "note":"back\\\\slash"}]}'
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], 'He "said" "hi"')
+    self.assertEqual(parsed[0]["note"], "back\\slash")
+
+  def test_well_formed_payload_is_unaffected(self):
+    payload = '{"extractions":[{"person":"Alice","age":30}]}'
+    parsed = self._handler().parse_output(payload)
+    self.assertEqual(parsed[0]["person"], "Alice")
+    self.assertEqual(parsed[0]["age"], 30)
+
+  def test_prose_and_trailing_combined(self):
+    parsed = self._handler().parse_output(
+        "Here you go:\n"
+        '{"extractions":[{"person":"Alice",}]}\n'
+        "Let me know if you need more."
+    )
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Alice")
+
+  def test_strict_mode_still_rejects_malformed_json(self):
+    with self.assertRaises(exceptions.FormatParseError):
+      self._handler().parse_output(
+          '{"extractions":[{"person":"Alice",}]}', strict=True
+      )
+
+  def test_unrepairable_json_raises_format_error(self):
+    with self.assertRaises(exceptions.FormatParseError):
+      self._handler().parse_output('{"extractions":[{"person": }]}')
+
+  def test_yaml_format_is_not_json_repaired(self):
+    handler = self._handler(format_type=data.FormatType.YAML)
+    with self.assertRaises(exceptions.FormatParseError):
+      handler.parse_output("[1, 2")
 
 
 class FromResolverParamsNoneHandlingTest(parameterized.TestCase):

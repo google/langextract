@@ -453,6 +453,69 @@ class YamlAliasRejectionTest(parameterized.TestCase):
   """Regression tests ensuring YAML aliases and alias ladders are rejected."""
 
   @parameterized.named_parameters(
+      dict(testcase_name="shared_dict", share_dict=True),
+      dict(testcase_name="shared_nested_list", share_dict=False),
+  )
+  def test_shared_attributes_round_trip_without_aliases(self, share_dict):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    attributes = {"team": ["red", "blue"]}
+    other_attributes = attributes if share_dict else attributes.copy()
+    extractions = [
+        data.Extraction("person", "Alice", attributes=attributes),
+        data.Extraction("person", "Bob", attributes=other_attributes),
+    ]
+
+    formatted = handler.format_extraction_example(extractions)
+
+    self.assertNotIn("&", formatted)
+    self.assertNotIn("*", formatted)
+    self.assertEqual(
+        handler.parse_output(formatted),
+        [
+            {"person": "Alice", "person_attributes": attributes},
+            {"person": "Bob", "person_attributes": attributes},
+        ],
+    )
+
+  @parameterized.named_parameters(
+      dict(testcase_name="cyclic_dict", use_list=False),
+      dict(testcase_name="cyclic_list", use_list=True),
+  )
+  def test_circular_attributes_raise_value_error(self, use_list):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    if use_list:
+      nested = []
+      nested.append(nested)
+      attributes = {"cycle": nested}
+    else:
+      attributes = {}
+      attributes["self"] = attributes
+    extraction = data.Extraction("person", "Alice", attributes=attributes)
+
+    with self.assertRaisesRegex(
+        ValueError,
+        r"^Circular reference detected while formatting YAML example\.$",
+    ):
+      handler.format_extraction_example([extraction])
+
+  def test_resolver_respects_parse_error_suppression_for_aliases(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    instance = resolver.Resolver(format_handler=handler)
+    output = "extractions:\n  - &a {person: Alice}\n  - *a"
+
+    with self.assertRaisesRegex(
+        resolver.ResolverParsingError, "YAML aliases are not allowed"
+    ):
+      instance.resolve(output, suppress_parse_errors=False)
+    self.assertEqual(instance.resolve(output, suppress_parse_errors=True), [])
+
+  @parameterized.named_parameters(
       dict(
           testcase_name="direct_alias",
           yaml_output=textwrap.dedent("""\

@@ -61,6 +61,34 @@ class _NoAliasSafeLoader(yaml.SafeLoader):
     return super().compose_node(parent, index)
 
 
+class _NoAliasSafeDumper(yaml.SafeDumper):
+  """Emits alias-free YAML examples and rejects circular references."""
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self._active_ids: set[int] = set()
+
+  def ignore_aliases(self, data):  # pylint: disable=redefined-outer-name
+    del data
+    return True
+
+  def represent_data(self, data):  # pylint: disable=redefined-outer-name
+    """Track only the active ancestor path so siblings can share containers."""
+    if not isinstance(data, (dict, list, tuple, set)):
+      return super().represent_data(data)
+
+    container_id = id(data)
+    if container_id in self._active_ids:
+      raise ValueError(
+          "Circular reference detected while formatting YAML example."
+      )
+    self._active_ids.add(container_id)
+    try:
+      return super().represent_data(data)
+    finally:
+      self._active_ids.remove(container_id)
+
+
 def safe_load_yaml(content: str) -> Any:
   """Safely loads YAML content while disallowing YAML aliases.
 
@@ -188,8 +216,11 @@ class FormatHandler:
       payload = items
 
     if self.format_type == data.FormatType.YAML:
-      formatted = yaml.safe_dump(
-          payload, default_flow_style=False, sort_keys=False
+      formatted = yaml.dump(
+          payload,
+          Dumper=_NoAliasSafeDumper,
+          default_flow_style=False,
+          sort_keys=False,
       )
     else:
       formatted = json.dumps(payload, indent=2, ensure_ascii=False)

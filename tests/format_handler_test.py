@@ -23,6 +23,7 @@ from absl.testing import parameterized
 from langextract import prompting
 from langextract import resolver
 from langextract.core import data
+from langextract.core import exceptions
 from langextract.core import format_handler
 
 
@@ -446,6 +447,67 @@ class FromResolverParamsNoneHandlingTest(parameterized.TestCase):
     else:
       self.assertEqual(actual, expected)
     self.assertEqual(remaining, {"fuzzy_alignment_threshold": 0.9})
+
+
+class YamlAliasRejectionTest(parameterized.TestCase):
+  """Regression tests ensuring YAML aliases and alias ladders are rejected."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="direct_alias",
+          yaml_output=textwrap.dedent("""\
+              ```yaml
+              a: &a
+                person: Alice
+              extractions:
+                - *a
+              ```"""),
+      ),
+      dict(
+          testcase_name="merge_key_alias_ladder",
+          yaml_output=textwrap.dedent("""\
+              ```yaml
+              a: &a {person: Alice}
+              b: &b {<<: [*a, *a]}
+              extractions:
+                - <<: [*b, *b]
+              ```"""),
+      ),
+      dict(
+          testcase_name="think_tag_fallback_with_alias",
+          yaml_output=textwrap.dedent("""\
+              <think>Let me think...</think>
+              a: &a {person: Alice}
+              extractions:
+                - <<: [*a, *a]"""),
+      ),
+  )
+  def test_yaml_rejects_aliases_and_merge_key_amplification(self, yaml_output):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=True,
+    )
+    with self.assertRaisesRegex(
+        exceptions.FormatParseError, "YAML aliases are not allowed"
+    ):
+      handler.parse_output(yaml_output)
+
+  def test_yaml_with_think_tags_parses_without_aliases(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=False,
+    )
+    yaml_output = textwrap.dedent("""\
+        <think>Analyzing text...</think>
+        extractions:
+          - person: Alice""")
+    parsed = handler.parse_output(yaml_output)
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Alice")
 
 
 if __name__ == "__main__":

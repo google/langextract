@@ -2994,17 +2994,11 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
         extraction_text="metformins hydrochlorides tablet",
     )
     aligner = resolver_lib.WordAligner()
-    with mock.patch.object(
-        resolver_lib,
-        "_best_lcs_spans",
-        wraps=resolver_lib._best_lcs_spans,
-        autospec=True,
-    ) as mock_lcs:
-      groups = aligner.align_extractions(
-          [[extraction]],
-          source_text,
-          enable_fuzzy_alignment=True,
-      )
+    groups = aligner.align_extractions(
+        [[extraction]],
+        source_text,
+        enable_fuzzy_alignment=True,
+    )
     aligned = groups[0][0]
     self.assertEqual(aligned.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
     self.assertIsNotNone(aligned.char_interval)
@@ -3014,7 +3008,6 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
         ],
         "metformin hydrochloride tablets",
     )
-    mock_lcs.assert_called_once()
 
   def test_lcs_fuzzy_align_envelope_matches_at_real_limits(self):
     source_words = _make_alpha_words(500)

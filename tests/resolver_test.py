@@ -2791,5 +2791,38 @@ class AbstractResolverConstraintTest(absltest.TestCase):
     self.assertIs(resolver._constraint, custom)
 
 
+class FullwidthAlignmentTest(absltest.TestCase):
+  """Tests grounding halfwidth extractions against fullwidth source text."""
+
+  def test_halfwidth_digits_and_punctuation_align_to_fullwidth_source(self):
+    src = "本院于２０２６年３月１４日立案受理，案号（２０２６）沪０１民初１２３号。"
+    extractions = [
+        data.Extraction(extraction_class="date", extraction_text="2026年3月14日"),
+        data.Extraction(
+            extraction_class="case_no", extraction_text="(2026)沪01民初123号"
+        ),
+    ]
+    aligned = list(
+        resolver_lib.Resolver().align(
+            extractions,
+            src,
+            token_offset=0,
+            char_offset=0,
+            tokenizer_inst=tokenizer.UnicodeTokenizer(),
+        )
+    )
+    self.assertEqual(len(aligned), 2)
+    self.assertIsNotNone(aligned[0].char_interval)
+    self.assertEqual(
+        src[aligned[0].char_interval.start_pos : aligned[0].char_interval.end_pos],
+        "２０２６年３月１４日",
+    )
+    self.assertIsNotNone(aligned[1].char_interval)
+    self.assertEqual(
+        src[aligned[1].char_interval.start_pos : aligned[1].char_interval.end_pos],
+        "（２０２６）沪０１民初１２３号",
+    )
+
+
 if __name__ == "__main__":
   absltest.main()

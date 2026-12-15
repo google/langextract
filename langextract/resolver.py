@@ -1315,8 +1315,8 @@ def _tokenize_with_lowercase(
 
 @functools.lru_cache(maxsize=10000)
 def _normalize_token(token: str) -> str:
-  """Lowercases and applies light pluralisation stemming."""
-  token = token.lower()
+  """Normalizes compatibility forms (e.g. fullwidth digits/punctuation), lowercases, and applies light stemming."""
+  token = unicodedata.normalize("NFKC", token).lower()
   if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
     token = token[:-1]
   return token

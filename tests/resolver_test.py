@@ -2752,6 +2752,81 @@ class MonotonicExactAlignmentTest(parameterized.TestCase):
     self.assertEqual(extraction.char_interval.start_pos, 100)
 
 
+class CjkNormalizationTest(parameterized.TestCase):
+  """Regression tests for CJK radical normalization of model output (#222)."""
+
+  def _resolver(self, format_type=data.FormatType.JSON):
+    return resolver_lib.Resolver(
+        fence_output=False,
+        format_type=format_type,
+    )
+
+  def test_radicals_normalized_in_extraction_text_and_attributes(self):
+    resolver = self._resolver()
+    # ⻬ (U+2EEC) and ⺠ (U+2EA0) are CJK radical variants of 齐 and 民.
+    payload = (
+        '{"extractions":[{"city":"\u2eec",'
+        ' "city_attributes":{"note":"\u2ea0"}}]}'
+    )
+    extractions = resolver.resolve(payload)
+    self.assertLen(extractions, 1)
+    self.assertEqual(extractions[0].extraction_text, "\u9f50")
+    self.assertEqual(extractions[0].attributes, {"note": "\u6c11"})
+
+  def test_kangxi_radical_normalized(self):
+    resolver = self._resolver()
+    # ⼗ (U+2F17, Kangxi radical) is a variant of 十 (U+5341).
+    payload = '{"extractions":[{"count":"\u2f17"}]}'
+    extractions = resolver.resolve(payload)
+    self.assertLen(extractions, 1)
+    self.assertEqual(extractions[0].extraction_text, "\u5341")
+
+  def test_yaml_extractions_normalized(self):
+    resolver = self._resolver(format_type=data.FormatType.YAML)
+    payload = "extractions:\n  - city: \u2eec\n"
+    extractions = resolver.resolve(payload)
+    self.assertLen(extractions, 1)
+    self.assertEqual(extractions[0].extraction_text, "\u9f50")
+
+  def test_text_without_radicals_is_unchanged(self):
+    resolver = self._resolver()
+    payload = (
+        '{"extractions":[{"person":"Alice \u4e2d\u6587",'
+        ' "person_attributes":{"note":"\uff21\uff22"}}]}'
+    )
+    extractions = resolver.resolve(payload)
+    self.assertLen(extractions, 1)
+    self.assertEqual(extractions[0].extraction_text, "Alice \u4e2d\u6587")
+    self.assertEqual(extractions[0].attributes, {"note": "\uff21\uff22"})
+
+  def test_normalized_extraction_aligns_to_source(self):
+    # The source uses the standard ideograph 齐 while the model emitted the
+    # radical variant ⻬; normalization makes exact alignment possible.
+    resolver = self._resolver()
+    source = "他住在齐城。"
+    payload = '{"extractions":[{"city":"\u2eec城"}]}'
+    extractions = resolver.resolve(payload)
+
+    aligned = list(
+        resolver.align(
+            extractions,
+            source,
+            token_offset=0,
+            char_offset=0,
+            tokenizer_inst=tokenizer.UnicodeTokenizer(),
+        )
+    )
+    self.assertLen(aligned, 1)
+    extraction = aligned[0]
+    self.assertEqual(extraction.extraction_text, "\u9f50城")
+    self.assertIs(extraction.alignment_status, data.AlignmentStatus.MATCH_EXACT)
+    char_interval = extraction.char_interval
+    self.assertIsNotNone(char_interval)
+    self.assertEqual(
+        source[char_interval.start_pos : char_interval.end_pos], "\u9f50城"
+    )
+
+
 class _DummyResolver(resolver_lib.AbstractResolver):
   """Minimal concrete AbstractResolver subclass for default-constraint tests."""
 

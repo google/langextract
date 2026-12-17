@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 import warnings
 
 import yaml
@@ -44,6 +44,137 @@ _FENCE_RE = re.compile(
 )
 
 _THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
+
+_JSON_WHITESPACE = " \t\r\n"
+
+
+def _slice_json_region(text: str) -> str:
+  """Returns the substring spanning the first JSON object or array.
+
+  Models sometimes wrap the JSON payload in explanatory prose. This trims
+  such prose by scanning from the first opening bracket to its matching
+  close, tracking strings so brackets inside values are ignored. When no
+  opening bracket exists or brackets never balance (malformed output), the
+  full text from the first bracket (or the input unchanged) is returned.
+  """
+  start = -1
+  for i, ch in enumerate(text):
+    if ch in "{[":
+      start = i
+      break
+  if start < 0:
+    return text
+
+  depth = 0
+  in_string = False
+  i = start
+  n = len(text)
+  while i < n:
+    ch = text[i]
+    if in_string:
+      if ch == "\\":
+        i += 2
+        continue
+      if ch == '"':
+        in_string = False
+    elif ch == '"':
+      in_string = True
+    elif ch in "{[":
+      depth += 1
+    elif ch in "}]":
+      depth -= 1
+      if depth == 0:
+        return text[start : i + 1]
+    i += 1
+  return text[start:]
+
+
+def _escape_unescaped_quotes(text: str) -> str:
+  """Escapes double quotes that appear inside JSON string values.
+
+  A quote encountered inside a string is treated as the string's closing
+  quote only when the next non-whitespace character is a structural JSON
+  delimiter (or the input ends); otherwise it is escaped. This repairs the
+  common "unescaped quote inside a value" malformation.
+  """
+  out: list[str] = []
+  in_string = False
+  i = 0
+  n = len(text)
+  while i < n:
+    ch = text[i]
+    if not in_string:
+      if ch == '"':
+        in_string = True
+      out.append(ch)
+      i += 1
+      continue
+
+    if ch == "\\" and i + 1 < n:
+      out.append(ch)
+      out.append(text[i + 1])
+      i += 2
+      continue
+
+    if ch == '"':
+      j = i + 1
+      while j < n and text[j] in _JSON_WHITESPACE:
+        j += 1
+      if j >= n or text[j] in ",:}]":
+        in_string = False
+        out.append(ch)
+      else:
+        out.append('\\"')
+      i += 1
+      continue
+
+    out.append(ch)
+    i += 1
+  return "".join(out)
+
+
+def _remove_trailing_commas(text: str) -> str:
+  """Removes commas that directly precede a closing brace or bracket.
+
+  The scan is string-aware, so commas inside string values are preserved.
+  A comma is dropped when the next non-whitespace, non-comma character is
+  a closing brace or bracket, which also handles repeated empty elements.
+  """
+  out: list[str] = []
+  in_string = False
+  i = 0
+  n = len(text)
+  while i < n:
+    ch = text[i]
+    if in_string:
+      if ch == "\\" and i + 1 < n:
+        out.append(ch)
+        out.append(text[i + 1])
+        i += 2
+        continue
+      if ch == '"':
+        in_string = False
+      out.append(ch)
+      i += 1
+      continue
+
+    if ch == '"':
+      in_string = True
+      out.append(ch)
+      i += 1
+      continue
+
+    if ch == ",":
+      j = i + 1
+      while j < n and (text[j] in _JSON_WHITESPACE or text[j] == ","):
+        j += 1
+      if j < n and text[j] in "}]":
+        i += 1
+        continue
+
+    out.append(ch)
+    i += 1
+  return "".join(out)
 
 
 def _normalize_format_type(
@@ -181,6 +312,12 @@ class FormatHandler:
     Returns:
       List of extraction dictionaries.
 
+    Note:
+      In non-strict mode, slightly malformed JSON is repaired on a
+      best-effort basis (control characters inside strings, prose wrapped
+      around the payload, unescaped quotes inside string values, and
+      trailing commas) before raising a parse error.
+
     Raises:
       FormatError: Various subclasses for specific parsing failures.
     """
@@ -277,7 +414,7 @@ class FormatHandler:
     return tag in valid_tags.get(self.format_type, set())
 
   def _parse_with_fallback(self, content: str, strict: bool):
-    """Parse content, retrying without <think> tags on failure."""
+    """Parse content, retrying without <think> tags and with repairs."""
     try:
       if self.format_type == data.FormatType.YAML:
         return yaml.safe_load(content)
@@ -287,11 +424,54 @@ class FormatHandler:
         raise
       # Reasoning models (DeepSeek-R1, QwQ) emit <think> tags before JSON.
       if _THINK_TAG_RE.search(content):
-        stripped = _THINK_TAG_RE.sub("", content).strip()
+        content = _THINK_TAG_RE.sub("", content).strip()
         if self.format_type == data.FormatType.YAML:
-          return yaml.safe_load(stripped)
-        return json.loads(stripped)
-      raise
+          return yaml.safe_load(content)
+      if self.format_type == data.FormatType.YAML:
+        raise
+      return self._parse_json_lenient(content)
+
+  def _parse_json_lenient(self, content: str) -> Any:
+    """Parses JSON with best-effort repairs for common LLM mistakes.
+
+    Applied only in non-strict mode. Repairs are tried in order of
+    increasing aggressiveness and the first successful parse wins:
+
+    1. Control characters inside strings (``json.loads`` strict=False).
+    2. Explanatory prose wrapped around the JSON payload.
+    3. Unescaped double quotes inside string values.
+    4. Trailing commas before closing braces or brackets.
+
+    Raises:
+      json.JSONDecodeError: If the content cannot be parsed even with the
+        repairs above.
+    """
+    # Repair 1: allow control characters inside strings.
+    try:
+      return json.loads(content, strict=False)
+    except json.JSONDecodeError:
+      pass
+
+    # Repair 2: trim any prose wrapped around the JSON payload.
+    region = _slice_json_region(content)
+
+    # Repairs 3 and 4 (and their combination), least destructive first.
+    quote_fixed = _escape_unescaped_quotes(region)
+    comma_fixed = _remove_trailing_commas(region)
+    for candidate in (
+        quote_fixed,
+        comma_fixed,
+        _remove_trailing_commas(quote_fixed),
+    ):
+      if candidate == region:
+        continue
+      try:
+        return json.loads(candidate, strict=False)
+      except json.JSONDecodeError:
+        continue
+
+    # All repairs failed; raise a JSONDecodeError for the caller to wrap.
+    return json.loads(region, strict=False)
 
   def _extract_content(self, text: str) -> str:
     """Extract content from text, handling fences if configured.

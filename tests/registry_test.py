@@ -309,7 +309,6 @@ class RouterCacheTest(absltest.TestCase):
     router.register(r"^custom$", priority=10)(AnotherFakeProvider)
 
     self.assertIs(router.resolve_provider("custom"), AnotherFakeProvider)
-  
 
   def test_duplicate_registration_keeps_cache(self):
     # factory.create_model re-registers the built-ins on every call; that

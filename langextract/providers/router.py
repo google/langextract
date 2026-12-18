@@ -186,7 +186,8 @@ def resolve_provider(provider_name: str) -> type[base_model.BaseLanguageModel]:
   """Resolve a provider name to a provider class.
 
   Matches in precedence order: exact anchored pattern, case-insensitive
-  class-name substring, then case-insensitive anchored pattern.
+  class-name substring, then case-insensitive anchored pattern. Within each
+  tier, higher-priority entries win (ties preserve registration order).
 
   Args:
     provider_name: The provider name (e.g., "gemini", "openai") or
@@ -203,20 +204,22 @@ def resolve_provider(provider_name: str) -> type[base_model.BaseLanguageModel]:
   # Providers should be loaded by the caller (e.g., factory.create_model)
   # Router doesn't load providers to avoid circular dependencies
 
+  sorted_entries = sorted(_entries, key=lambda e: e.priority, reverse=True)
+
   exact_patterns = (f"^{re.escape(provider_name)}$", f"^{provider_name}$")
-  for entry in _entries:
+  for entry in sorted_entries:
     for pattern in entry.patterns:
       if pattern.pattern in exact_patterns:
         return entry.loader()
 
   provider_name_lower = provider_name.lower()
   if provider_name_lower:
-    for entry in _entries:
+    for entry in sorted_entries:
       if provider_name_lower in entry.class_name.lower():
         return entry.loader()
 
   exact_patterns_lower = tuple(p.lower() for p in exact_patterns)
-  for entry in _entries:
+  for entry in sorted_entries:
     for pattern in entry.patterns:
       if pattern.pattern.lower() in exact_patterns_lower:
         return entry.loader()

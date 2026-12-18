@@ -175,7 +175,7 @@ def load_annotated_documents_jsonl(
   doc_count = 0
 
   try:
-    with open(jsonl_path, 'r', encoding='utf-8') as f:
+    with open(jsonl_path, 'r', encoding='utf-8-sig') as f:
       for line in f:
         progress_bar.update(len(line.encode('utf-8')))
 

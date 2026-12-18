@@ -123,6 +123,21 @@ class IoTest(unittest.TestCase):
 
     self.assertTrue(tracker.closed)
 
+  def test_load_annotated_documents_skips_utf8_byte_order_mark(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      jsonl_path = pathlib.Path(tmpdir) / 'data.jsonl'
+      jsonl_path.write_text(
+          '{"document_id": "doc-1", "text": "first"}\n'
+          '{"document_id": "doc-2", "text": "second"}\n',
+          encoding='utf-8-sig',
+      )
+
+      documents = list(
+          io.load_annotated_documents_jsonl(jsonl_path, show_progress=False)
+      )
+
+    self.assertEqual([d.document_id for d in documents], ['doc-1', 'doc-2'])
+
   def test_load_annotated_documents_closes_progress_bar_on_generator_close(
       self,
   ):

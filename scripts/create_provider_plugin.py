@@ -54,6 +54,8 @@ def _configure_stdio() -> None:
         reconfigure(encoding="utf-8", errors="replace")
       except (OSError, ValueError):
         reconfigure(errors="replace")
+
+
 import tempfile
 import textwrap
 

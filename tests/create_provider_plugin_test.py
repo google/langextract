@@ -2445,9 +2445,9 @@ class RegenerationAndPackagingTest(_CreateProviderPluginTestBase):
         0,
         msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
     )
-    test_script = (work_dir / "langextract-cptest" / "test_plugin.py").read_text(
-        encoding="utf-8"
-    )
+    test_script = (
+        work_dir / "langextract-cptest" / "test_plugin.py"
+    ).read_text(encoding="utf-8")
     self.assertIn("reconfigure", test_script)
 
 

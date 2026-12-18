@@ -300,6 +300,17 @@ class RouterCacheTest(absltest.TestCase):
 
     self.assertIs(router.resolve_provider("fake"), AnotherFakeProvider)
 
+  def test_resolve_provider_sees_higher_priority_override_after_first_lookup(
+      self,
+  ):
+    router.register(r"^custom$", priority=0)(FakeProvider)
+    self.assertIs(router.resolve_provider("custom"), FakeProvider)
+
+    router.register(r"^custom$", priority=10)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("custom"), AnotherFakeProvider)
+  
+
   def test_duplicate_registration_keeps_cache(self):
     # factory.create_model re-registers the built-ins on every call; that
     # must not flush resolutions that are already cached.
@@ -370,6 +381,40 @@ class ResolveProviderTest(absltest.TestCase):
       router.resolve_provider("[invalid")
     with self.assertRaises(exceptions.InferenceConfigError):
       router.resolve_provider("")
+
+  def test_higher_priority_wins_for_exact_pattern(self):
+    router.register(r"^custom$", priority=0)(FakeProvider)
+    router.register(r"^custom$", priority=20)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("custom"), AnotherFakeProvider)
+
+  def test_higher_priority_wins_for_class_name_match(self):
+    router.register(r"^model-a", priority=0)(FakeProvider)
+    router.register(r"^model-b", priority=20)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("fake"), AnotherFakeProvider)
+
+  def test_higher_priority_wins_for_case_insensitive_pattern(self):
+    router.register(r"^My-Alias$", priority=0)(FakeProvider)
+    router.register(r"^MY-ALIAS$", priority=20)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("my-alias"), AnotherFakeProvider)
+
+  def test_precedence_tiers_beat_higher_priority_in_lower_tier(self):
+    router.register(r"^another$", priority=0)(FakeProvider)
+    router.register(r"^unrelated", priority=100)(AnotherFakeProvider)
+    self.assertIs(router.resolve_provider("another"), FakeProvider)
+
+    router.clear()
+    router.register(r"^unrelated", priority=0)(AnotherFakeProvider)
+    router.register(r"^ANOTHER$", priority=100)(FakeProvider)
+    self.assertIs(router.resolve_provider("another"), AnotherFakeProvider)
+
+  def test_equal_priority_preserves_registration_order(self):
+    router.register(r"^shared$", priority=10)(FakeProvider)
+    router.register(r"^shared$", priority=10)(AnotherFakeProvider)
+
+    self.assertIs(router.resolve_provider("shared"), FakeProvider)
 
 
 if __name__ == "__main__":

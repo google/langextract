@@ -50,7 +50,8 @@ def _merge_non_overlapping_extractions(
 
   When extractions from different passes overlap in their character positions,
   the extraction from the earlier pass is kept (first-pass wins strategy).
-  Only non-overlapping extractions from later passes are added to the result.
+  Extractions returned by the same pass are never compared with each other, so
+  overlaps within a pass are preserved, whichever pass it is.
 
   Args:
     all_extractions: List of extraction iterables from different sequential
@@ -69,10 +70,12 @@ def _merge_non_overlapping_extractions(
   merged_extractions = list(all_extractions[0])
 
   for pass_extractions in all_extractions[1:]:
+    # Compare only against earlier passes, not against this pass.
+    earlier_extractions = list(merged_extractions)
     for extraction in pass_extractions:
       overlaps = False
       if extraction.char_interval is not None:
-        for existing_extraction in merged_extractions:
+        for existing_extraction in earlier_extractions:
           if existing_extraction.char_interval is not None:
             if _extractions_overlap(extraction, existing_extraction):
               overlaps = True

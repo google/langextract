@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 import warnings
 
 import yaml
@@ -46,8 +46,23 @@ _FENCE_RE = re.compile(
 _THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
 
 
-class _ExtractionYamlLoader(yaml.SafeLoader):
-  """Safe YAML loader that keeps plain bool/date/sexagesimal/octal as str."""
+class _NoAliasSafeLoader(yaml.SafeLoader):
+  """YAML SafeLoader that disallows aliases to prevent expansion DoS."""
+
+  def compose_node(self, parent, index):
+    if self.check_event(yaml.AliasEvent):
+      event = self.get_event()
+      raise yaml.composer.ComposerError(
+          None,
+          None,
+          f"YAML aliases are not allowed: *{event.anchor}",
+          event.start_mark,
+      )
+    return super().compose_node(parent, index)
+
+
+class _ExtractionYamlLoader(_NoAliasSafeLoader):
+  """Alias-free safe YAML loader keeping plain bool/date/sexagesimal/octal as str."""
 
 
 # Keep plain decimal ints (e.g. extraction index fields) as int while leaving
@@ -66,13 +81,56 @@ _ExtractionYamlLoader.yaml_implicit_resolvers = {
             "tag:yaml.org,2002:int",
         )
     ]
-    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    for key, resolvers in _NoAliasSafeLoader.yaml_implicit_resolvers.items()
 }
 _ExtractionYamlLoader.add_implicit_resolver(
     "tag:yaml.org,2002:int",
     _DECIMAL_INT_RE,
     list("-+0123456789"),
 )
+
+
+class _NoAliasSafeDumper(yaml.SafeDumper):
+  """Emits alias-free YAML examples and rejects circular references."""
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self._active_ids: set[int] = set()
+
+  def ignore_aliases(self, data):  # pylint: disable=redefined-outer-name
+    del data
+    return True
+
+  def represent_data(self, data):  # pylint: disable=redefined-outer-name
+    """Track only the active ancestor path so siblings can share containers."""
+    if not isinstance(data, (dict, list, tuple, set)):
+      return super().represent_data(data)
+
+    container_id = id(data)
+    if container_id in self._active_ids:
+      raise ValueError(
+          "Circular reference detected while formatting YAML example."
+      )
+    self._active_ids.add(container_id)
+    try:
+      return super().represent_data(data)
+    finally:
+      self._active_ids.remove(container_id)
+
+
+def safe_load_yaml(content: str) -> Any:
+  """Safely loads YAML content while disallowing YAML aliases.
+
+  Args:
+    content: YAML text to parse.
+
+  Returns:
+    Parsed Python object.
+
+  Raises:
+    yaml.YAMLError: If the YAML is invalid or contains an alias.
+  """
+  return yaml.load(content, Loader=_NoAliasSafeLoader)
 
 
 def _normalize_format_type(
@@ -187,8 +245,11 @@ class FormatHandler:
       payload = items
 
     if self.format_type == data.FormatType.YAML:
-      formatted = yaml.safe_dump(
-          payload, default_flow_style=False, sort_keys=False
+      formatted = yaml.dump(
+          payload,
+          Dumper=_NoAliasSafeDumper,
+          default_flow_style=False,
+          sort_keys=False,
       )
     else:
       formatted = json.dumps(payload, indent=2, ensure_ascii=False)

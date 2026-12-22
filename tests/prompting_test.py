@@ -18,6 +18,7 @@ import textwrap
 
 from absl.testing import absltest
 from absl.testing import parameterized
+import yaml
 
 from langextract import prompting
 from langextract.core import data
@@ -628,6 +629,7 @@ class ReadPromptTemplateStructuredFromFileTest(absltest.TestCase):
         prompting.read_prompt_template_structured_from_file(
             str(yaml_path), format_type=data.FormatType.YAML
         )
+    self.assertIsInstance(ctx.exception.__cause__, yaml.YAMLError)
     self.assertIn("YAML aliases are not allowed", str(ctx.exception.__cause__))
 
 

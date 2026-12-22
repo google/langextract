@@ -54,6 +54,9 @@ def read_prompt_template_structured_from_file(
 ) -> PromptTemplateStructured:
   """Reads a structured prompt template from a file.
 
+  YAML aliases (such as `*alias`) are disallowed to prevent alias-expansion
+  attacks.
+
   Args:
     prompt_path: Path to a file containing PromptTemplateStructured data.
     format_type: The format of the file; YAML or JSON.
@@ -62,7 +65,8 @@ def read_prompt_template_structured_from_file(
     A PromptTemplateStructured object loaded from the file.
 
   Raises:
-    ParseError: If the file cannot be parsed successfully.
+    ParseError: If the file cannot be parsed successfully, including when a
+      YAML template contains aliases.
   """
   adapter = pydantic.TypeAdapter(PromptTemplateStructured)
   try:

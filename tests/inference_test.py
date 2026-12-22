@@ -1112,6 +1112,14 @@ class TestOpenAILanguageModel(absltest.TestCase):
       model.parse_output("invalid: yaml: bad")
     self.assertIn("Failed to parse output as YAML", str(context.exception))
 
+  def test_openai_parse_output_yaml_rejects_aliases(self):
+    model = openai.OpenAILanguageModel(
+        api_key="test-key", format_type=data.FormatType.YAML
+    )
+
+    with self.assertRaisesRegex(ValueError, "YAML aliases are not allowed"):
+      model.parse_output("a: &a {k: v}\nb: {<<: [*a, *a]}")
+
   def test_openai_no_api_key_raises_error(self):
     with self.assertRaises(exceptions.InferenceConfigError) as context:
       openai.OpenAILanguageModel(api_key=None)

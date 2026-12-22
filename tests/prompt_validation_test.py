@@ -23,6 +23,7 @@ from langextract import exceptions
 from langextract import extraction
 from langextract import prompt_validation
 from langextract.core import data
+from langextract.core import tokenizer
 
 
 class PromptAlignmentValidationTest(parameterized.TestCase):
@@ -392,6 +393,42 @@ class PromptAlignmentValidationTest(parameterized.TestCase):
 
     self.assertEqual(report.has_failed, expected_has_failed)
     self.assertEqual(report.has_non_exact, expected_has_non_exact)
+
+  def test_validate_prompt_alignment_reports_failed_when_reused_extraction_capped(
+      self,
+  ):
+    """Pre-aligned extractions skipped by LCS caps must fail validation."""
+    words = [
+        f"w{chr(97 + (i // 26) % 26)}{chr(97 + i % 26)}x" for i in range(257)
+    ]
+    original_text = " ".join(words)
+    extraction_obj = data.Extraction(
+        extraction_class="summary",
+        extraction_text=original_text,
+        char_interval=data.CharInterval(
+            start_pos=0, end_pos=len(original_text)
+        ),
+        token_interval=tokenizer.TokenInterval(start_index=0, end_index=257),
+        alignment_status=data.AlignmentStatus.MATCH_EXACT,
+    )
+    modified_text = " ".join(["zzzz"] + words[1:])
+    example = data.ExampleData(
+        text=modified_text,
+        extractions=[extraction_obj],
+    )
+
+    report = prompt_validation.validate_prompt_alignment([example])
+
+    self.assertTrue(report.has_failed)
+    self.assertLen(report.issues, 1)
+    self.assertEqual(
+        report.issues[0].issue_kind, prompt_validation.IssueKind.FAILED
+    )
+    self.assertIsNone(report.issues[0].alignment_status)
+    # Original input extraction must remain untouched due to defensive copy.
+    self.assertEqual(
+        extraction_obj.alignment_status, data.AlignmentStatus.MATCH_EXACT
+    )
 
 
 class ExtractIntegrationTest(absltest.TestCase):

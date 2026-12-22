@@ -1639,13 +1639,12 @@ class AlignEntitiesTest(parameterized.TestCase):
       ),
       dict(
           testcase_name="fuzzy_alignment_with_reordered_words",
-          # Tests fuzzy alignment's ability to handle reordered words in the extraction.
+          # Order-preserving LCS fuzzy alignment rejects fully reversed
+          # two-word extractions (1/2 = 0.5 < 0.75 threshold).
           extractions=[[
               data.Extraction(
                   extraction_class="condition",
                   extraction_text="problems heart",  # Reordered words
-                  char_interval=data.CharInterval(start_pos=12, end_pos=33),
-                  alignment_status=data.AlignmentStatus.MATCH_FUZZY,
               )
           ]],
           source_text="Patient has severe heart problems today.",
@@ -1653,12 +1652,8 @@ class AlignEntitiesTest(parameterized.TestCase):
               data.Extraction(
                   extraction_class="condition",
                   extraction_text="problems heart",
-                  # The best matching window in the source is "severe heart problems"
-                  token_interval=tokenizer.TokenInterval(
-                      start_index=2, end_index=5
-                  ),
-                  char_interval=data.CharInterval(start_pos=12, end_pos=33),
-                  alignment_status=data.AlignmentStatus.MATCH_FUZZY,
+                  char_interval=None,
+                  alignment_status=None,
               )
           ]],
           enable_fuzzy_alignment=True,
@@ -2805,7 +2800,7 @@ def _make_alpha_words(count: int) -> list[str]:
   return words
 
 
-class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
+class LcsFuzzyAlignmentBoundsTest(parameterized.TestCase):
   """Regression tests for LCS fuzzy alignment complexity and overlap guards."""
 
   def test_best_lcs_spans_skips_oversized_extraction(self):
@@ -2821,19 +2816,27 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
   def test_lcs_fuzzy_align_skips_oversized_without_truncation_false_positive(
       self,
   ):
-    source_tokens = _make_alpha_words(20)
+    # n=260, m=257 gives min_matches=193 <= n, multiset overlap=256 >= 193,
+    # and n * m^2 = 17,172,740 <= _MAX_LCS_DP_OPS, so this specifically hits
+    # the default 256-token guard rather than min_matches > n or DP ops.
+    source_tokens = _make_alpha_words(260)
     source_text = " ".join(source_tokens)
     extraction = data.Extraction(
         extraction_class="summary",
-        extraction_text=" ".join(source_tokens + ["zzzz"] * 300),
+        extraction_text=" ".join(["zzzz"] + source_tokens[:256]),
     )
     aligner = resolver_lib.WordAligner()
-    with mock.patch.object(
-        resolver_lib,
-        "_best_lcs_spans",
-        autospec=True,
-        return_value={},
-    ) as mock_lcs:
+    with (
+        mock.patch.object(
+            resolver_lib,
+            "_best_lcs_spans",
+            autospec=True,
+            return_value={},
+        ) as mock_lcs,
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
       groups = aligner.align_extractions(
           [[extraction]],
           source_text,
@@ -2842,7 +2845,9 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
       )
     self.assertIsNone(groups[0][0].alignment_status)
     self.assertIsNone(groups[0][0].char_interval)
+    self.assertIsNone(groups[0][0].token_interval)
     mock_lcs.assert_not_called()
+    mock_warn.assert_called_once()
 
   def test_lcs_fuzzy_align_skips_extraction_over_token_cap(self):
     source_tokens = _make_alpha_words(20)
@@ -2860,6 +2865,9 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
             autospec=True,
             return_value={},
         ) as mock_lcs,
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
     ):
       groups = aligner.align_extractions(
           [[extraction]],
@@ -2870,6 +2878,7 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
     self.assertIsNone(groups[0][0].alignment_status)
     self.assertIsNone(groups[0][0].char_interval)
     mock_lcs.assert_not_called()
+    mock_warn.assert_called_once()
 
   def test_lcs_fuzzy_align_skips_dp_on_unmatched_oversized_extraction(self):
     source_text = " ".join(_make_alpha_words(500))
@@ -3076,6 +3085,244 @@ class LcsFuzzyAlignmentBoundsTest(absltest.TestCase):
     self.assertEqual(
         groups[0][0].alignment_status, data.AlignmentStatus.MATCH_FUZZY
     )
+
+  def test_lcs_fuzzy_align_exact_token_cap_boundary(self):
+    source_tokens = _make_alpha_words(12)
+    source_text = " ".join(source_tokens)
+    aligner = resolver_lib.WordAligner()
+
+    at_cap = data.Extraction(
+        extraction_class="summary",
+        extraction_text=" ".join(["zzzz"] + source_tokens[:7]),
+    )
+    over_cap = data.Extraction(
+        extraction_class="summary",
+        extraction_text=" ".join(["zzzz"] + source_tokens[:8]),
+    )
+
+    with (
+        mock.patch.object(resolver_lib, "_MAX_LCS_EXTRACTION_TOKENS", 8),
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
+      at_cap_groups = aligner.align_extractions(
+          [[at_cap]], source_text, enable_fuzzy_alignment=True
+      )
+    self.assertEqual(
+        at_cap_groups[0][0].alignment_status,
+        data.AlignmentStatus.MATCH_FUZZY,
+    )
+    mock_warn.assert_not_called()
+
+    with (
+        mock.patch.object(resolver_lib, "_MAX_LCS_EXTRACTION_TOKENS", 8),
+        mock.patch.object(
+            resolver_lib,
+            "_best_lcs_spans",
+            autospec=True,
+            return_value={},
+        ) as mock_lcs,
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
+      over_cap_groups = aligner.align_extractions(
+          [[over_cap]], source_text, enable_fuzzy_alignment=True
+      )
+    self.assertIsNone(over_cap_groups[0][0].alignment_status)
+    mock_lcs.assert_not_called()
+    mock_warn.assert_called_once()
+
+  def test_lcs_fuzzy_align_exact_dp_ops_boundary(self):
+    source_tokens = _make_alpha_words(10)
+    source_text = " ".join(source_tokens)
+    aligner = resolver_lib.WordAligner()
+    # n=10, m=4 -> n * m^2 = 160; overlap=3 == ceil(4 * 0.75).
+    extraction_text = " ".join(["zzzz"] + source_tokens[:3])
+
+    at_cap = data.Extraction(
+        extraction_class="summary", extraction_text=extraction_text
+    )
+    with (
+        mock.patch.object(resolver_lib, "_MAX_LCS_DP_OPS", 160),
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
+      at_cap_groups = aligner.align_extractions(
+          [[at_cap]], source_text, enable_fuzzy_alignment=True
+      )
+    self.assertEqual(
+        at_cap_groups[0][0].alignment_status,
+        data.AlignmentStatus.MATCH_FUZZY,
+    )
+    mock_warn.assert_not_called()
+
+    over_cap = data.Extraction(
+        extraction_class="summary", extraction_text=extraction_text
+    )
+    with (
+        mock.patch.object(resolver_lib, "_MAX_LCS_DP_OPS", 159),
+        mock.patch.object(
+            resolver_lib,
+            "_best_lcs_spans",
+            autospec=True,
+            return_value={},
+        ) as mock_lcs,
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
+      over_cap_groups = aligner.align_extractions(
+          [[over_cap]], source_text, enable_fuzzy_alignment=True
+      )
+    self.assertIsNone(over_cap_groups[0][0].alignment_status)
+    mock_lcs.assert_not_called()
+    mock_warn.assert_called_once()
+
+  def test_lcs_fuzzy_align_exact_overlap_boundary(self):
+    source_tokens = _make_alpha_words(10)
+    source_text = " ".join(source_tokens)
+    aligner = resolver_lib.WordAligner()
+    # m=4, threshold=0.75 -> min_matches=3.
+    at_min = data.Extraction(
+        extraction_class="summary",
+        extraction_text=" ".join(["zzzz"] + source_tokens[:3]),
+    )
+    below_min = data.Extraction(
+        extraction_class="summary",
+        extraction_text=" ".join(["zzzz", "yyyy"] + source_tokens[:2]),
+    )
+
+    at_min_groups = aligner.align_extractions(
+        [[at_min]], source_text, enable_fuzzy_alignment=True
+    )
+    self.assertEqual(
+        at_min_groups[0][0].alignment_status,
+        data.AlignmentStatus.MATCH_FUZZY,
+    )
+
+    with (
+        mock.patch.object(
+            resolver_lib,
+            "_best_lcs_spans",
+            autospec=True,
+            return_value={},
+        ) as mock_lcs,
+        mock.patch.object(
+            resolver_lib.logging, "warning", autospec=True
+        ) as mock_warn,
+    ):
+      below_min_groups = aligner.align_extractions(
+          [[below_min]], source_text, enable_fuzzy_alignment=True
+      )
+    self.assertIsNone(below_min_groups[0][0].alignment_status)
+    mock_lcs.assert_not_called()
+    mock_warn.assert_not_called()
+
+  def test_lcs_fuzzy_align_mixed_oversized_and_valid_extractions(self):
+    source_tokens = _make_alpha_words(260)
+    source_text = " ".join(source_tokens)
+    oversized = data.Extraction(
+        extraction_class="summary",
+        extraction_text=" ".join(["zzzz"] + source_tokens[:256]),
+    )
+    valid_fuzzy = data.Extraction(
+        extraction_class="detail",
+        extraction_text=" ".join(["yyyy"] + source_tokens[200:204]),
+    )
+    aligner = resolver_lib.WordAligner()
+    with mock.patch.object(
+        resolver_lib.logging, "warning", autospec=True
+    ) as mock_warn:
+      groups = aligner.align_extractions(
+          [[oversized, valid_fuzzy]],
+          source_text,
+          enable_fuzzy_alignment=True,
+      )
+    self.assertIsNone(groups[0][0].alignment_status)
+    self.assertIsNone(groups[0][0].char_interval)
+    self.assertIsNone(groups[0][0].token_interval)
+    mock_warn.assert_called_once()
+
+    aligned = groups[0][1]
+    self.assertEqual(aligned.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
+    self.assertIsNotNone(aligned.char_interval)
+    self.assertEqual(
+        source_text[
+            aligned.char_interval.start_pos : aligned.char_interval.end_pos
+        ],
+        " ".join(source_tokens[200:204]),
+    )
+
+  @parameterized.named_parameters(
+      dict(testcase_name="dp", exact_alignment_algorithm="dp"),
+      dict(testcase_name="difflib", exact_alignment_algorithm="difflib"),
+  )
+  def test_align_extractions_clears_stale_metadata_when_lcs_capped(
+      self, exact_alignment_algorithm
+  ):
+    words = _make_alpha_words(257)
+    original_source = " ".join(words)
+    extraction = data.Extraction(
+        extraction_class="summary", extraction_text=original_source
+    )
+    aligner = resolver_lib.WordAligner()
+    aligner.align_extractions(
+        [[extraction]],
+        original_source,
+        exact_alignment_algorithm=exact_alignment_algorithm,
+    )
+    self.assertEqual(
+        extraction.alignment_status, data.AlignmentStatus.MATCH_EXACT
+    )
+    self.assertIsNotNone(extraction.char_interval)
+    self.assertIsNotNone(extraction.token_interval)
+
+    new_source = " ".join(["zzzz"] + words[1:])
+    with mock.patch.object(
+        resolver_lib.logging, "warning", autospec=True
+    ) as mock_warn:
+      groups = aligner.align_extractions(
+          [[extraction]],
+          new_source,
+          enable_fuzzy_alignment=True,
+          exact_alignment_algorithm=exact_alignment_algorithm,
+      )
+    reused = groups[0][0]
+    self.assertIsNone(reused.alignment_status)
+    self.assertIsNone(reused.char_interval)
+    self.assertIsNone(reused.token_interval)
+    mock_warn.assert_called_once()
+
+  def test_align_extractions_clears_stale_metadata_on_duplicate_extraction(
+      self,
+  ):
+    first = data.Extraction(
+        extraction_class="entity", extraction_text="alpha beta"
+    )
+    second = data.Extraction(
+        extraction_class="entity", extraction_text="alpha beta"
+    )
+    aligner = resolver_lib.WordAligner()
+    aligner.align_extractions([[first]], "alpha beta")
+    second.alignment_status = first.alignment_status
+    second.char_interval = first.char_interval
+    second.token_interval = first.token_interval
+
+    groups = aligner.align_extractions(
+        [[first, second]],
+        "alpha beta",
+        enable_fuzzy_alignment=False,
+    )
+    self.assertEqual(
+        groups[0][0].alignment_status, data.AlignmentStatus.MATCH_EXACT
+    )
+    self.assertIsNotNone(groups[0][0].char_interval)
+    self.assertIsNone(groups[0][1].alignment_status)
+    self.assertIsNone(groups[0][1].char_interval)
+    self.assertIsNone(groups[0][1].token_interval)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,12 @@ class LcsSpan(typing.NamedTuple):
 
 _FUZZY_ALIGNMENT_MIN_THRESHOLD = 0.75
 _FUZZY_ALIGNMENT_MIN_DENSITY = 1 / 3
+# Upper bounds on the O(n * m^2) time / O(m^2) memory LCS DP in _best_lcs_spans.
+# _MAX_LCS_EXTRACTION_TOKENS caps O(m^2) rolling-table memory; _MAX_LCS_DP_OPS
+# caps worst-case DP work per extraction while keeping valid fuzzy matches
+# within typical chunk sizes intact.
+_MAX_LCS_EXTRACTION_TOKENS: Final[int] = 256
+_MAX_LCS_DP_OPS: Final[int] = 25_000_000
 _FUZZY_ALGORITHM_LCS = "lcs"
 _FUZZY_ALGORITHM_LEGACY = "legacy"
 _DEFAULT_FUZZY_ALGORITHM = _FUZZY_ALGORITHM_LCS
@@ -211,7 +217,8 @@ class AbstractResolver(abc.ABC):
       char_offset: The char_offset corresponding to the starting character index
         of the chunk.
       enable_fuzzy_alignment: Whether to use fuzzy alignment when exact matching
-        fails.
+        fails. For LCS fuzzy alignment, extractions exceeding internal DP
+        complexity bounds are skipped with a warning and left unaligned.
       fuzzy_alignment_threshold: Minimum fraction of extraction tokens that
         must be matched (0-1). Default 0.75.
       accept_match_lesser: Whether to accept partial exact matches (MATCH_LESSER
@@ -765,6 +772,8 @@ class WordAligner:
       fuzzy_alignment_threshold: float = _FUZZY_ALIGNMENT_MIN_THRESHOLD,
       fuzzy_alignment_min_density: float = _FUZZY_ALIGNMENT_MIN_DENSITY,
       tokenizer_impl: tokenizer_lib.Tokenizer | None = None,
+      *,
+      source_token_counts: collections.Counter[str] | None = None,
   ) -> data.Extraction | None:
     """Fuzzy-align an extraction using LCS DP with coverage/density gates.
 
@@ -777,6 +786,7 @@ class WordAligner:
       fuzzy_alignment_threshold: Minimum coverage fraction for acceptance.
       fuzzy_alignment_min_density: Minimum matched-to-span density.
       tokenizer_impl: Optional tokenizer instance.
+      source_token_counts: Optional precomputed Counter over source_tokens_norm.
 
     Returns:
       The aligned extraction on success, None otherwise.
@@ -786,10 +796,43 @@ class WordAligner:
             extraction.extraction_text, tokenizer_inst=tokenizer_impl
         )
     )
-    if not extraction_tokens:
+    if not extraction_tokens or not source_tokens_norm:
+      return None
+
+    min_matches = _min_lcs_matches(
+        len(extraction_tokens), fuzzy_alignment_threshold
+    )
+    if min_matches > len(source_tokens_norm):
       return None
 
     extraction_tokens_norm = [_normalize_token(t) for t in extraction_tokens]
+    counts = (
+        source_token_counts
+        if source_token_counts is not None
+        else collections.Counter(source_tokens_norm)
+    )
+    if (
+        collections.Counter(extraction_tokens_norm) & counts
+    ).total() < min_matches:
+      return None
+
+    num_source_tokens = len(source_tokens_norm)
+    num_extraction_tokens = len(extraction_tokens)
+    if (
+        num_extraction_tokens > _MAX_LCS_EXTRACTION_TOKENS
+        or num_source_tokens * num_extraction_tokens * num_extraction_tokens
+        > _MAX_LCS_DP_OPS
+    ):
+      logging.warning(
+          "Skipping LCS fuzzy alignment: DP complexity exceeds limit"
+          " (source_tokens=%d, extraction_tokens=%d, max_tokens=%d,"
+          " max_ops=%d).",
+          num_source_tokens,
+          num_extraction_tokens,
+          _MAX_LCS_EXTRACTION_TOKENS,
+          _MAX_LCS_DP_OPS,
+      )
+      return None
 
     logging.debug(
         "LCS fuzzy aligning %r (%d tokens)",
@@ -863,7 +906,8 @@ class WordAligner:
         character intervals.
       delim: Token used to separate multi-token extractions.
       enable_fuzzy_alignment: Whether to use fuzzy alignment when exact matching
-        fails.
+        fails. For LCS fuzzy alignment, extractions exceeding internal DP
+        complexity bounds are skipped with a warning and left unaligned.
       fuzzy_alignment_threshold: Minimum fraction of extraction tokens that
         must be matched (0-1). Default 0.75.
       accept_match_lesser: Whether to accept partial exact matches (MATCH_LESSER
@@ -1059,10 +1103,19 @@ class WordAligner:
           extraction.char_interval = None
           extraction.alignment_status = None
 
-    # Collect unaligned extractions
+    # Track exact/lesser-aligned extractions by id(): duplicate extractions
+    # compare equal, so value membership would conflate them.
+    aligned_extraction_ids = {id(ext) for ext in aligned_extractions}
+
+    # Collect unaligned extractions and clear any stale alignment metadata
+    # before fuzzy alignment so skipped or failed extractions never retain
+    # intervals or statuses from an earlier alignment pass.
     unaligned_extractions = []
     for extraction, _ in index_to_extraction_group.values():
-      if extraction not in aligned_extractions:
+      if id(extraction) not in aligned_extraction_ids:
+        extraction.token_interval = None
+        extraction.char_interval = None
+        extraction.alignment_status = None
         unaligned_extractions.append(extraction)
 
     if enable_fuzzy_alignment and unaligned_extractions:
@@ -1076,6 +1129,9 @@ class WordAligner:
           if fuzzy_alignment_algorithm == _FUZZY_ALGORITHM_LCS
           else None
       )
+      src_counts = (
+          collections.Counter(src_norm) if src_norm is not None else None
+      )
       for extraction in unaligned_extractions:
         if fuzzy_alignment_algorithm == _FUZZY_ALGORITHM_LCS:
           aligned_extraction = self._lcs_fuzzy_align_extraction(
@@ -1087,6 +1143,7 @@ class WordAligner:
               fuzzy_alignment_threshold=fuzzy_alignment_threshold,
               fuzzy_alignment_min_density=fuzzy_alignment_min_density,
               tokenizer_impl=tokenizer_impl,
+              source_token_counts=src_counts,
           )
         else:
           aligned_extraction = self._fuzzy_align_extraction(
@@ -1381,11 +1438,22 @@ def _best_lcs_spans(
 
   Returns:
     Dict mapping each achievable match count k (1..m) to its tightest
-    LcsSpan. Empty dict if no matches found.
+    LcsSpan. Empty dict if no matches are found or if DP limits are exceeded.
   """
   n = len(source)
   m = len(extraction)
   if n == 0 or m == 0:
+    return {}
+  if m > _MAX_LCS_EXTRACTION_TOKENS or n * m * m > _MAX_LCS_DP_OPS:
+    logging.warning(
+        "Skipping LCS fuzzy alignment: DP complexity exceeds limit"
+        " (source_tokens=%d, extraction_tokens=%d, max_tokens=%d,"
+        " max_ops=%d).",
+        n,
+        m,
+        _MAX_LCS_EXTRACTION_TOKENS,
+        _MAX_LCS_DP_OPS,
+    )
     return {}
 
   # Rolling rows: prev_row[j][k] holds span_start[i-1][j][k],
@@ -1451,6 +1519,11 @@ def _best_lcs_span(
   return spans[max(spans.keys())]
 
 
+def _min_lcs_matches(extraction_len: int, threshold: float) -> int:
+  """Returns the minimum matched tokens needed for LCS coverage acceptance."""
+  return max(1, math.ceil(extraction_len * threshold))
+
+
 def _accept_lcs_match(
     span: LcsSpan,
     extraction_len: int,
@@ -1460,7 +1533,7 @@ def _accept_lcs_match(
   """Applies coverage and density gates to an LCS result.
 
   Coverage gate (threshold): did we find enough of the extraction?
-  Requires matches >= ceil(extraction_len * threshold).
+  Requires matches >= max(1, ceil(extraction_len * threshold)).
 
   Density gate (min_density): is the match tight enough? Requires
   matches / span_len >= min_density, rejecting scattered matches
@@ -1474,7 +1547,7 @@ def _accept_lcs_match(
   """
   if span.matches == 0 or extraction_len == 0:
     return False
-  needed = math.ceil(extraction_len * threshold)
+  needed = _min_lcs_matches(extraction_len, threshold)
   if span.span_len <= 0:
     return False
   density = span.matches / span.span_len

@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import sys
 import typing
 import warnings
 
@@ -35,6 +36,8 @@ from langextract.core import schema as core_schema
 from langextract.core import types as core_types
 from langextract.providers import patterns
 from langextract.providers import router
+
+_OLLAMA_PROVIDER_MODULE = "langextract.providers.ollama"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -55,22 +58,44 @@ class ModelConfig:
   )
 
 
+def _is_ollama_provider(provider_class: typing.Any) -> bool:
+  """Returns True if provider_class is the Ollama provider or a subclass."""
+  # Look up in sys.modules rather than importing so other providers never load
+  # Ollama; if absent or mid-import, no class can subclass it yet.
+  ollama_class = getattr(
+      sys.modules.get(_OLLAMA_PROVIDER_MODULE), "OllamaLanguageModel", None
+  )
+  if not isinstance(ollama_class, type) or not isinstance(provider_class, type):
+    return False
+  return issubclass(provider_class, ollama_class)
+
+
 def _kwargs_with_environment_defaults(
-    model_id: str, kwargs: dict[str, typing.Any]
+    model_id: str,
+    kwargs: dict[str, typing.Any],
+    provider_class: type[base_model.BaseLanguageModel] | None = None,
 ) -> dict[str, typing.Any]:
   """Add environment-based defaults to provider kwargs.
 
   Args:
     model_id: The model identifier.
     kwargs: Existing keyword arguments.
+    provider_class: Resolved provider class, when known. Ollama skips cloud
+      API key env defaults and honors OLLAMA_BASE_URL for any model ID.
 
   Returns:
     Updated kwargs with environment defaults.
   """
   resolved = dict(kwargs)
+  model_lower = model_id.lower()
+  is_ollama_provider = _is_ollama_provider(provider_class)
+  ollama_in_model_id = "ollama" in model_lower
 
-  if "api_key" not in resolved and not resolved.get("vertexai", False):
-    model_lower = model_id.lower()
+  if (
+      "api_key" not in resolved
+      and not resolved.get("vertexai", False)
+      and not is_ollama_provider
+  ):
     env_vars_by_model_pattern = {
         "gemini": ("GEMINI_API_KEY", "LANGEXTRACT_API_KEY"),
         "gpt": ("OPENAI_API_KEY", "LANGEXTRACT_API_KEY"),
@@ -101,10 +126,22 @@ def _kwargs_with_environment_defaults(
             )
         break
 
-  if "ollama" in model_id.lower() and "base_url" not in resolved:
-    resolved["base_url"] = os.getenv(
-        "OLLAMA_BASE_URL", "http://localhost:11434"
-    )
+  # Never send a cloud API key or Vertex config to a name-inferred Ollama URL.
+  use_ollama_url = is_ollama_provider or (
+      ollama_in_model_id
+      and not resolved.get("api_key")
+      and not resolved.get("vertexai", False)
+  )
+  if (
+      use_ollama_url
+      and resolved.get("base_url") is None
+      and resolved.get("model_url") is None
+  ):
+    env_base_url = os.getenv("OLLAMA_BASE_URL")
+    if env_base_url:
+      resolved["base_url"] = env_base_url
+    elif ollama_in_model_id:
+      resolved["base_url"] = "http://localhost:11434"
 
   return resolved
 
@@ -164,7 +201,9 @@ def create_model(
   model_id = config.model_id
 
   kwargs = _kwargs_with_environment_defaults(
-      model_id or config.provider or "", config.provider_kwargs
+      model_id or config.provider or "",
+      config.provider_kwargs,
+      provider_class=provider_class,
   )
 
   if model_id:
@@ -327,7 +366,7 @@ def _create_model_with_schema(
   # Add environment defaults
   model_id = config.model_id
   kwargs = _kwargs_with_environment_defaults(
-      model_id or config.provider or "", kwargs
+      model_id or config.provider or "", kwargs, provider_class=provider_class
   )
 
   if model_id:

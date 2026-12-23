@@ -16,6 +16,7 @@ from collections.abc import Sequence
 import dataclasses
 import gc
 import inspect
+import json
 import textwrap
 from typing import Type
 from unittest import mock
@@ -30,6 +31,7 @@ from langextract import resolver as resolver_lib
 from langextract.core import base_model
 from langextract.core import data
 from langextract.core import exceptions
+from langextract.core import format_handler as fh
 from langextract.core import tokenizer
 from langextract.core import types
 from langextract.providers import gemini
@@ -588,6 +590,90 @@ class AnnotatorTest(absltest.TestCase):
     self.assertDataclassEqual(expected_annotated_text, actual_annotated_text)
     self.mock_language_model.infer.assert_called_once_with(
         batch_prompts=[f"\n\nQ: {text}\nA: "],
+    )
+
+
+class AnnotatorTokenizerReuseTest(absltest.TestCase):
+  """Reusing a Document across tokenizers must not mix token coordinates.
+
+  Regression test for https://github.com/google/langextract/issues/656:
+  after an extraction with UnicodeTokenizer, a second extraction with the
+  default tokenizer reused the cached Unicode tokens for chunking while
+  alignment used the default tokenizer, so one default token was split
+  into two chunks with token intervals from the wrong coordinate system.
+  """
+
+  class _EchoModel(base_model.BaseLanguageModel):
+    """Echoes each prompt's query back as a single extraction."""
+
+    def infer(self, batch_prompts, **kwargs):
+      for prompt in batch_prompts:
+        query = prompt.rsplit("\nQ: ", 1)[-1].split("\nA:", 1)[0]
+        yield [
+            types.ScoredOutput(
+                score=1.0,
+                output=json.dumps({"extractions": [{"entity": query}]}),
+            )
+        ]
+
+  def setUp(self):
+    super().setUp()
+    self.annotator = annotation.Annotator(
+        language_model=self._EchoModel(),
+        prompt_template=prompting.PromptTemplateStructured(description=""),
+    )
+    self.resolver = resolver_lib.Resolver(
+        format_handler=fh.FormatHandler(
+            format_type=data.FormatType.JSON, use_fences=False
+        )
+    )
+
+  def test_reused_document_uses_default_tokenizer(self):
+    doc = data.Document(text="北京上海", document_id="example")
+    options = {
+        "max_char_buffer": 2,
+        "use_schema_constraints": False,
+        "fence_output": False,
+        "show_progress": False,
+        "debug": False,
+    }
+    # First extraction with UnicodeTokenizer splits the text into two chunks.
+    first = list(
+        self.annotator.annotate_documents(
+            [doc],
+            resolver=self.resolver,
+            tokenizer=tokenizer.UnicodeTokenizer(),
+            **options,
+        )
+    )
+    self.assertLen(first[0].extractions, 2)
+    # A second extraction with the default tokenizer must chunk exactly like
+    # a fresh document: one chunk holding the whole text.
+    reused = list(
+        self.annotator.annotate_documents(
+            [doc], resolver=self.resolver, **options
+        )
+    )[0]
+    fresh = list(
+        self.annotator.annotate_documents(
+            [data.Document(text=doc.text)],
+            resolver=self.resolver,
+            **options,
+        )
+    )[0]
+    self.assertLen(reused.extractions, 1)
+    self.assertEqual(reused.extractions[0].extraction_text, "北京上海")
+    self.assertEqual(
+        reused.extractions[0].token_interval,
+        tokenizer.TokenInterval(start_index=0, end_index=1),
+    )
+    self.assertEqual(
+        [e.extraction_text for e in reused.extractions],
+        [e.extraction_text for e in fresh.extractions],
+    )
+    self.assertEqual(
+        [e.token_interval for e in reused.extractions],
+        [e.token_interval for e in fresh.extractions],
     )
 
 

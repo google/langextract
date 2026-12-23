@@ -20,9 +20,8 @@ from collections.abc import Iterator, Sequence
 import json
 from typing import Any, Mapping
 
-import yaml
-
 from langextract.core import exceptions
+from langextract.core import format_handler
 from langextract.core import schema
 from langextract.core import types
 
@@ -224,7 +223,7 @@ class BaseLanguageModel(abc.ABC):
       if format_type == types.FormatType.JSON:
         return json.loads(output)
       else:
-        return yaml.safe_load(output)
+        return format_handler.safe_load_yaml(output)
     except Exception as e:
       raise ValueError(
           f'Failed to parse output as {format_type.name}: {str(e)}'

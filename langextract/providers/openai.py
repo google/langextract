@@ -209,8 +209,8 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     if system_message:
       messages.insert(0, {'role': 'system', 'content': system_message})
 
-    # Omit n: Chat Completions defaults to one completion, and newer OpenAI
-    # models reject an explicit n (including n=1).
+    # Omit n: Chat Completions defaults to one completion, and models such as
+    # gpt-6-luna reject an explicit n (including n=1).
     api_params: dict[str, Any] = {
         'model': self.model_id,
         'messages': messages,

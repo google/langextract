@@ -213,7 +213,7 @@ def _read_csv(
     raise IOError(f'File does not exist: {filepath}')
 
   try:
-    with open(filepath, 'r', encoding='utf-8') as f:
+    with open(filepath, 'r', encoding='utf-8', newline='') as f:
       df = pd.read_csv(
           f,
           usecols=column_names,

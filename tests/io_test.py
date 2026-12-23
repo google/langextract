@@ -163,6 +163,17 @@ def _load_csv(csv_text: str, delimiter: str = ',') -> list[data.Document]:
 
 class DatasetTest(parameterized.TestCase):
 
+  @parameterized.parameters('\r\n', '\r', '\n')
+  def test_load_preserves_quoted_line_breaks(self, line_break):
+    text = f'title{line_break}Paris'
+    with tempfile.TemporaryDirectory() as tmpdir:
+      path = pathlib.Path(tmpdir) / 'input.csv'
+      path.write_bytes(f'id,text\r\n1,"{text}"\r\n'.encode('utf-8'))
+      documents = list(io.Dataset(path, id_key='id', text_key='text').load())
+
+    self.assertLen(documents, 1)
+    self.assertEqual(documents[0].text, text)
+
   @parameterized.named_parameters(
       dict(testcase_name='na', value='NA'),
       dict(testcase_name='n_slash_a', value='N/A'),

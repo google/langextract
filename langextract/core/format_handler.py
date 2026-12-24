@@ -61,6 +61,35 @@ class _NoAliasSafeLoader(yaml.SafeLoader):
     return super().compose_node(parent, index)
 
 
+class _ExtractionYamlLoader(_NoAliasSafeLoader):
+  """Alias-free safe YAML loader keeping plain bool/date/sexagesimal/octal as str."""
+
+
+# Keep plain decimal ints (e.g. extraction index fields) as int while leaving
+# YAML 1.1 booleans (no/yes/on/off), dates (2024-01-15), sexagesimal (12:30),
+# and leading-zero octals (010) as strings.
+_DECIMAL_INT_RE = re.compile(r"^(?:[-+]?(?:0|[1-9][0-9_]*))$")
+
+_ExtractionYamlLoader.yaml_implicit_resolvers = {
+    key: [
+        (tag, regexp)
+        for tag, regexp in resolvers
+        if tag
+        not in (
+            "tag:yaml.org,2002:bool",
+            "tag:yaml.org,2002:timestamp",
+            "tag:yaml.org,2002:int",
+        )
+    ]
+    for key, resolvers in _NoAliasSafeLoader.yaml_implicit_resolvers.items()
+}
+_ExtractionYamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int",
+    _DECIMAL_INT_RE,
+    list("-+0123456789"),
+)
+
+
 class _NoAliasSafeDumper(yaml.SafeDumper):
   """Emits alias-free YAML examples and rejects circular references."""
 
@@ -341,7 +370,7 @@ class FormatHandler:
     """Parse content, retrying without <think> tags on failure."""
     try:
       if self.format_type == data.FormatType.YAML:
-        return safe_load_yaml(content)
+        return yaml.load(content, Loader=_ExtractionYamlLoader)
       return json.loads(content)
     except (yaml.YAMLError, json.JSONDecodeError):
       if strict:
@@ -350,7 +379,7 @@ class FormatHandler:
       if _THINK_TAG_RE.search(content):
         stripped = _THINK_TAG_RE.sub("", content).strip()
         if self.format_type == data.FormatType.YAML:
-          return safe_load_yaml(stripped)
+          return yaml.load(stripped, Loader=_ExtractionYamlLoader)
         return json.loads(stripped)
       raise
 

@@ -1608,7 +1608,9 @@ class BatchOutputSchemaRequestTest(absltest.TestCase):
         )
         generation_config = request["generationConfig"]
         self.assertNotIn("tools", generation_config)
-        self.assertEqual(generation_config["thinkingConfig"], thinking_config)
+        self.assertEqual(
+            generation_config["thinkingConfig"], {"thinkingLevel": "MINIMAL"}
+        )
 
 
 class BatchToolEncodingTest(parameterized.TestCase):
@@ -2053,6 +2055,303 @@ class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
 
     self.assertLen(outputs, 1)
     storage_cls.assert_called_once_with(project="explicit-project")
+
+
+class BatchGemini4Test(parameterized.TestCase):
+  """Tests for Gemini 4 thinking_config normalization and global buckets."""
+
+  def setUp(self):
+    super().setUp()
+    self.mock_storage_cls = self.enter_context(
+        mock.patch.object(gb.storage, "Client", autospec=True)
+    )
+    self.mock_storage_client = self.mock_storage_cls.return_value
+    self.mock_bucket = self.mock_storage_client.bucket.return_value
+    self.mock_blob = self.mock_bucket.blob.return_value
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_gemini_4_batch_serializes_default_thinking_and_uses_regional_bucket(
+      self, mock_client_cls
+  ):
+    client = mock_client_cls.return_value
+    client.vertexai = True
+    client.batches.create.return_value = create_mock_batch_job()
+    client.batches.get.return_value = create_mock_batch_job()
+    self.mock_storage_client.create_bucket.return_value = self.mock_bucket
+    self.mock_blob.download_as_text.side_effect = exceptions.NotFound("miss")
+    output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+    output_blob.name = f"output{gb._EXT_JSONL}"
+    output_blob.open.return_value.__enter__.return_value = io.StringIO(
+        _create_batch_response(0, {"extractions": []})
+    )
+    self.mock_bucket.list_blobs.return_value = [output_blob]
+    uploaded = []
+
+    def capture_upload(filename):
+      with open(filename, encoding="utf-8") as stream:
+        uploaded.extend(json.loads(line) for line in stream)
+
+    self.mock_blob.upload_from_filename.side_effect = capture_upload
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-4-hydrogen",
+        vertexai=True,
+        project="test-project",
+        batch={
+            "enabled": True,
+            "threshold": 1,
+            "enable_caching": True,
+            "retention_days": None,
+        },
+    )
+
+    results = list(model.infer(["prompt"]))
+
+    self.assertLen(results, 1)
+    self.assertEqual(model.location, "global")
+    self.assertLen(uploaded, 1)
+    request = uploaded[0]["request"]
+    self.assertEqual(
+        request["generationConfig"]["thinkingConfig"],
+        {"thinkingLevel": "LOW"},
+    )
+    self.mock_storage_client.create_bucket.assert_called_once_with(
+        "langextract-test-project-us-central1-batch",
+        location="us-central1",
+    )
+    self.assertEqual(
+        self.mock_storage_client.bucket.call_args_list[0],
+        mock.call("langextract-test-project-us-central1-batch"),
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="global_lower",
+          location="global",
+          expected="us-central1",
+      ),
+      dict(
+          testcase_name="global_upper",
+          location="GLOBAL",
+          expected="us-central1",
+      ),
+      dict(
+          testcase_name="regional_passthrough",
+          location="europe-west4",
+          expected="europe-west4",
+      ),
+  )
+  def test_resolve_bucket_location(self, location, expected):
+    self.assertEqual(gb._resolve_bucket_location(location), expected)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="snake_case_level",
+          thinking_config={"thinking_level": "low"},
+          expected={"thinkingLevel": "LOW"},
+      ),
+      dict(
+          testcase_name="camel_case_level",
+          thinking_config={"thinkingLevel": "medium"},
+          expected={"thinkingLevel": "MEDIUM"},
+      ),
+      dict(
+          testcase_name="typed_level",
+          thinking_config=genai.types.ThinkingConfig(thinking_level="high"),
+          expected={"thinkingLevel": "HIGH"},
+      ),
+      dict(
+          testcase_name="snake_case_budget_and_thoughts",
+          thinking_config={"thinking_budget": 0, "include_thoughts": False},
+          expected={"includeThoughts": False, "thinkingBudget": 0},
+      ),
+  )
+  def test_build_request_normalizes_thinking_config(
+      self, thinking_config, expected
+  ):
+    request = gb._build_request(
+        "prompt", None, {"thinking_config": thinking_config}
+    )
+
+    self.assertEqual(request["generationConfig"]["thinkingConfig"], expected)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="empty_dict", thinking_config={}),
+      dict(
+          testcase_name="all_none_dict",
+          thinking_config={"thinking_level": None},
+      ),
+      dict(
+          testcase_name="empty_typed",
+          thinking_config=genai.types.ThinkingConfig(),
+      ),
+      dict(testcase_name="none", thinking_config=None),
+  )
+  def test_build_request_omits_empty_thinking_config_and_generation_config(
+      self, thinking_config
+  ):
+    request = gb._build_request(
+        "prompt", None, {"thinking_config": thinking_config}
+    )
+
+    self.assertNotIn("generationConfig", request)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="unknown_field", thinking_config={"unknown_key": 1}),
+      dict(
+          testcase_name="invalid_budget_type",
+          thinking_config={"thinking_budget": "fast"},
+      ),
+      dict(testcase_name="wrong_type", thinking_config="low"),
+  )
+  def test_build_request_rejects_invalid_thinking_config(self, thinking_config):
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceConfigError, "Invalid thinking_config"
+    ):
+      gb._build_request("prompt", None, {"thinking_config": thinking_config})
+
+  def test_build_request_rejects_duplicate_thinking_config_keys(self):
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceConfigError,
+        "Specify only one of thinking_config or thinkingConfig",
+    ):
+      gb._build_request(
+          "prompt",
+          None,
+          {
+              "thinking_config": {"thinking_level": "low"},
+              "thinkingConfig": {"thinkingLevel": "LOW"},
+          },
+      )
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_infer_batch_rejects_invalid_thinking_config_before_gcs(
+      self, mock_client_cls
+  ):
+    client = mock_client_cls.return_value
+    client.vertexai = True
+
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceConfigError, "Invalid thinking_config"
+    ):
+      gb.infer_batch(
+          client=client,
+          model_id="gemini-4-hydrogen",
+          prompts=["prompt"],
+          schema_config=None,
+          gen_config={"thinking_config": {"unknown_key": 1}},
+          cfg=gb.BatchConfig(
+              enabled=True,
+              threshold=1,
+              enable_caching=True,
+              retention_days=None,
+          ),
+          project="test-project",
+          location="global",
+      )
+
+    self.mock_storage_client.create_bucket.assert_not_called()
+    client.batches.create.assert_not_called()
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_infer_batch_shares_cache_keys_across_thinking_config_spellings(
+      self, mock_client_cls
+  ):
+    client = mock_client_cls.return_value
+    client.vertexai = True
+    seen_key_hashes = []
+
+    def capture_get_multi(cache, key_data_list):
+      seen_key_hashes.append(cache._compute_hash(key_data_list[0]))
+      return {0: '{"extractions": []}'}
+
+    cfg = gb.BatchConfig(
+        enabled=True,
+        threshold=1,
+        enable_caching=True,
+        retention_days=None,
+    )
+    configs = [
+        {"temperature": 0.0, "thinking_config": {"thinking_level": "low"}},
+        {"temperature": 0.0, "thinking_config": {"thinkingLevel": "LOW"}},
+        {
+            "temperature": 0.0,
+            "thinking_config": genai.types.ThinkingConfig(thinking_level="low"),
+        },
+        {"temperature": 0.0, "thinkingConfig": {"thinking_level": "low"}},
+    ]
+
+    with mock.patch.object(
+        gb.GCSBatchCache,
+        "get_multi",
+        autospec=True,
+        side_effect=capture_get_multi,
+    ):
+      for gen_config in configs:
+        gb.infer_batch(
+            client=client,
+            model_id="gemini-4-hydrogen",
+            prompts=["prompt"],
+            schema_config=None,
+            gen_config=gen_config,
+            cfg=cfg,
+            project="test-project",
+            location="global",
+        )
+
+    self.assertLen(set(seen_key_hashes), 1)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="gen_config_dict",
+          gen_config={"temperature": 0.0, "max_output_tokens": 1024},
+          expected_hash=(
+              "c5dda60c9105a78f5442b05b729d548d6d679670a66f44e36e42fb0aa1d0046b"
+          ),
+      ),
+      dict(
+          testcase_name="gen_config_none",
+          gen_config=None,
+          expected_hash=(
+              "2053643fd97095fba48ccb65866e5968bab37ae9f57612bcd03decd384aa9bd3"
+          ),
+      ),
+  )
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_infer_batch_cache_hash_pinned_without_thinking_config(
+      self, mock_client_cls, gen_config, expected_hash
+  ):
+    client = mock_client_cls.return_value
+    client.vertexai = True
+    seen_hashes = []
+
+    def capture_get_multi(cache, key_data_list):
+      seen_hashes.append(cache._compute_hash(key_data_list[0]))
+      return {0: '{"extractions": []}'}
+
+    with mock.patch.object(
+        gb.GCSBatchCache,
+        "get_multi",
+        autospec=True,
+        side_effect=capture_get_multi,
+    ):
+      gb.infer_batch(
+          client=client,
+          model_id="gemini-3.5-flash",
+          prompts=["Extract entities"],
+          schema_config=None,
+          gen_config=gen_config,
+          cfg=gb.BatchConfig(
+              enabled=True,
+              threshold=1,
+              enable_caching=True,
+              retention_days=None,
+          ),
+          project="test-project",
+          location="us-central1",
+      )
+
+    self.assertEqual(seen_hashes, [expected_hash])
 
 
 if __name__ == "__main__":

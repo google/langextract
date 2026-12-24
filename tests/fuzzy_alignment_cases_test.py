@@ -651,6 +651,53 @@ class ParameterValidationTest(parameterized.TestCase):
     self.assertLen(deprecations, 1)
     self.assertIn("legacy", str(deprecations[0].message))
 
+  def test_repeated_fuzzy_mentions_align_to_distinct_occurrences(self):
+    """Repeated fuzzy extractions advance to later matching occurrences."""
+    source = (
+        "Started lisinopril 10 mg daily in March. "
+        "In June, lisinopril 10 mg daily was continued."
+    )
+    first = data.Extraction("medication", "on lisinopril 10 mg daily")
+    second = data.Extraction("medication", "on lisinopril 10 mg daily")
+
+    self._aligner.align_extractions(
+        [[first, second]],
+        source,
+    )
+
+    self.assertEqual(first.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
+    self.assertEqual(second.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
+    self.assertEqual(
+        (first.char_interval.start_pos, first.char_interval.end_pos),
+        (8, 30),
+    )
+    self.assertEqual(
+        (second.char_interval.start_pos, second.char_interval.end_pos),
+        (50, 72),
+    )
+
+  def test_repeated_fuzzy_mention_without_second_occurrence_reuses_span(self):
+    """Duplicate fuzzy extractions still align when no equal alternative exists."""
+    source = "Started lisinopril 10 mg daily in March."
+    first = data.Extraction("medication", "on lisinopril 10 mg daily")
+    second = data.Extraction("medication", "on lisinopril 10 mg daily")
+
+    self._aligner.align_extractions(
+        [[first, second]],
+        source,
+    )
+
+    self.assertEqual(first.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
+    self.assertEqual(second.alignment_status, data.AlignmentStatus.MATCH_FUZZY)
+    self.assertEqual(
+        (first.char_interval.start_pos, first.char_interval.end_pos),
+        (8, 30),
+    )
+    self.assertEqual(
+        (second.char_interval.start_pos, second.char_interval.end_pos),
+        (8, 30),
+    )
+
 
 if __name__ == "__main__":
   absltest.main()

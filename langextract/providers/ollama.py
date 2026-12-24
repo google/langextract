@@ -177,6 +177,26 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
     """
     return schema.FormatModeSchema
 
+  @property
+  def supports_images(self) -> bool:
+    """Whether this provider natively accepts image inputs alongside prompts."""
+    return True
+
+  @staticmethod
+  def _encode_images(
+      images: Sequence[data.Image] | None,
+  ) -> list[str] | None:
+    """Encodes local Image objects as base64 strings for Ollama requests."""
+    if not images:
+      return None
+    for image in images:
+      if image.is_remote_url:
+        raise exceptions.InferenceConfigError(
+            'Ollama does not support remote image URLs; pass local paths,'
+            ' bytes, or data URIs.'
+        )
+    return [image.to_base64() for image in images]
+
   def __repr__(self) -> str:
     """Return string representation with redacted API key."""
     api_key_display = '[REDACTED]' if self._api_key else None
@@ -274,6 +294,12 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
     Yields:
       Lists of ScoredOutputs.
     """
+    batch_images = kwargs.pop('batch_images', None)
+    if batch_images is not None and len(batch_images) != len(batch_prompts):
+      raise exceptions.InferenceConfigError(
+          f'batch_images length ({len(batch_images)}) must match'
+          f' batch_prompts length ({len(batch_prompts)}).'
+      )
     combined_kwargs = dict(self.merge_kwargs(kwargs))
     # LangExtract's concurrency setting, not an Ollama option; this provider
     # sends prompts one at a time.
@@ -290,14 +316,17 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         and self.format_type == core_types.FormatType.JSON
     )
 
-    for prompt in batch_prompts:
+    for i, prompt in enumerate(batch_prompts):
+      call_kwargs = dict(combined_kwargs)
+      if batch_images is not None and batch_images[i]:
+        call_kwargs['images'] = batch_images[i]
       try:
         if use_gpt_oss_chat:
           response = self._ollama_gpt_oss_chat_query(
               prompt=prompt,
               model=self._model,
               model_url=self._model_url,
-              **combined_kwargs,
+              **call_kwargs,
           )
           output = self._extract_chat_response_text(response)
         else:
@@ -306,7 +335,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
               model=self._model,
               structured_output_format=structured_output_format,
               model_url=self._model_url,
-              **combined_kwargs,
+              **call_kwargs,
           )
           output = self._extract_response_text(response)
         yield [core_types.ScoredOutput(score=1.0, output=output)]
@@ -425,6 +454,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         'format',
         'stream',
         'raw',
+        'images',
     }
 
     for key, value in kwargs.items():
@@ -492,11 +522,13 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
       num_threads: int | None = None,
       num_ctx: int | None = None,
       stop: str | list[str] | None = None,
+      images: Sequence[data.Image] | None = None,
       **kwargs,
   ) -> Mapping[str, Any]:
     """Sends a GPT-OSS JSON prompt through Ollama's chat endpoint."""
     model = model or self._model
     model_url = model_url or self._model_url
+    encoded_images = self._encode_images(images)
 
     options, keep_alive_value = self._build_request_options(
         temperature=temperature,
@@ -514,6 +546,9 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         model_url if model_url.endswith('/') else model_url + '/',
         'api/chat',
     )
+    user_message: dict[str, Any] = {'role': 'user', 'content': prompt}
+    if encoded_images:
+      user_message['images'] = encoded_images
     payload: dict[str, Any] = {
         'model': model,
         'messages': [
@@ -521,7 +556,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
                 'role': 'system',
                 'content': system or _GPT_OSS_JSON_SYSTEM_INSTRUCTION,
             },
-            {'role': 'user', 'content': prompt},
+            user_message,
         ],
         'stream': False,
         'options': options,
@@ -558,6 +593,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
       num_threads: int | None = None,
       num_ctx: int | None = None,
       stop: str | list[str] | None = None,
+      images: Sequence[data.Image] | None = None,
       **kwargs,
   ) -> Mapping[str, Any]:
     """Sends a prompt to an Ollama model and returns the generated response.
@@ -595,6 +631,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
       num_ctx: Number of context tokens allowed. If None, uses model's default
         or config.
       stop: Stop sequences to halt generation. Can be a string or list of strings.
+      images: Optional sequence of images attached to the request.
       **kwargs: Additional parameters passed through.
 
     Returns:
@@ -610,6 +647,7 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
     """
     model = model or self._model
     model_url = model_url or self._model_url
+    encoded_images = self._encode_images(images)
     if structured_output_format is None and self.format_type is not None:
       structured_output_format = (
           'json' if self.format_type == core_types.FormatType.JSON else 'yaml'
@@ -640,6 +678,8 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
         'raw': raw,
         'options': options,
     }
+    if encoded_images:
+      payload['images'] = encoded_images
     payload['keep_alive'] = keep_alive_value
 
     if structured_output_format is not None:

@@ -26,7 +26,9 @@ Usage example:
 from __future__ import annotations
 
 import collections
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
+import dataclasses
+import pathlib
 import time
 from typing import DefaultDict
 
@@ -115,12 +117,41 @@ def _extractions_overlap(
   return start1 < end2 and start2 < end1
 
 
+@dataclasses.dataclass(frozen=True)
+class _ImageChunk:
+  """Minimal chunk placeholder for documents containing only images."""
+
+  document: data.Document | None = None
+
+  @property
+  def document_id(self) -> str | None:
+    return self.document.document_id if self.document is not None else None
+
+  @property
+  def chunk_text(self) -> str:
+    return ""
+
+  @property
+  def additional_context(self) -> str | None:
+    return (
+        self.document.additional_context if self.document is not None else None
+    )
+
+  @property
+  def char_interval(self) -> data.CharInterval | None:
+    return None
+
+  @property
+  def token_interval(self) -> tokenizer_lib.TokenInterval | None:
+    return None
+
+
 def _document_chunk_iterator(
     documents: Iterable[data.Document],
     max_char_buffer: int,
     restrict_repeats: bool = True,
     tokenizer: tokenizer_lib.Tokenizer | None = None,
-) -> Iterator[chunking.TextChunk]:
+) -> Iterator[chunking.TextChunk | _ImageChunk]:
   """Iterates over documents to yield text chunks along with the document ID.
 
   Args:
@@ -157,7 +188,12 @@ def _document_chunk_iterator(
     )
     visited_ids.add(document_id)
 
-    yield from chunk_iter
+    yielded = False
+    for chunk in chunk_iter:
+      yielded = True
+      yield chunk
+    if not yielded and document.images:
+      yield _ImageChunk(document=document)
 
 
 class Annotator:
@@ -369,18 +405,47 @@ class Annotator:
         generator=self._prompt_generator,
         context_window_chars=context_window_chars,
     )
+    example_images: list[data.Image] = []
+    for example in self._prompt_generator.template.examples:
+      example_images.extend(getattr(example, "images", None) or [])
+    if example_images and not getattr(
+        self._language_model, "supports_images", False
+    ):
+      raise exceptions.InferenceConfigError(
+          f"Model {type(self._language_model).__name__} does not support image"
+          " inputs."
+      )
 
     try:
       for batch in batch_iter:
         if not batch:
           continue
 
-        prompts = [
-            prompt_builder.build_prompt(
-                chunk.chunk_text, chunk.document_id, chunk.additional_context
-            )
-            for chunk in batch
-        ]
+        prompts: list[str] = []
+        batch_images: list[list[data.Image]] = []
+        has_images = bool(example_images)
+        for chunk in batch:
+          chunk_doc_images = (
+              list(chunk.document.images)
+              if chunk.document is not None and chunk.document.images
+              else []
+          )
+          if chunk_doc_images:
+            has_images = True
+          build_kwargs = (
+              {"num_target_images": len(chunk_doc_images)}
+              if example_images and chunk_doc_images
+              else {}
+          )
+          prompts.append(
+              prompt_builder.build_prompt(
+                  chunk.chunk_text,
+                  chunk.document_id,
+                  chunk.additional_context,
+                  **build_kwargs,
+              )
+          )
+          batch_images.append([*example_images, *chunk_doc_images])
 
         if show_progress:
           current_chars = sum(
@@ -397,8 +462,18 @@ class Annotator:
           except AttributeError:
             pass
 
+        if has_images:
+          if not getattr(self._language_model, "supports_images", False):
+            raise exceptions.InferenceConfigError(
+                f"Model {type(self._language_model).__name__} does not support"
+                " image inputs."
+            )
+          call_infer_kwargs = {**infer_kwargs, "batch_images": batch_images}
+        else:
+          call_infer_kwargs = infer_kwargs
+
         outputs = self._language_model.infer(
-            batch_prompts=prompts, **infer_kwargs
+            batch_prompts=prompts, **call_infer_kwargs
         )
         if not isinstance(outputs, list):
           outputs = list(outputs)
@@ -420,25 +495,28 @@ class Annotator:
               **kwargs,
           )
 
-          token_offset = (
-              text_chunk.token_interval.start_index
-              if text_chunk.token_interval
-              else 0
-          )
-          char_offset = (
-              text_chunk.char_interval.start_pos
-              if text_chunk.char_interval
-              else 0
-          )
+          if text_chunk.chunk_text:
+            token_offset = (
+                text_chunk.token_interval.start_index
+                if text_chunk.token_interval
+                else 0
+            )
+            char_offset = (
+                text_chunk.char_interval.start_pos
+                if text_chunk.char_interval
+                else 0
+            )
 
-          aligned_extractions = resolver.align(
-              resolved_extractions,
-              text_chunk.chunk_text,
-              token_offset,
-              char_offset,
-              tokenizer_inst=tokenizer,
-              **kwargs,
-          )
+            aligned_extractions = resolver.align(
+                resolved_extractions,
+                text_chunk.chunk_text,
+                token_offset,
+                char_offset,
+                tokenizer_inst=tokenizer,
+                **kwargs,
+            )
+          else:
+            aligned_extractions = resolved_extractions
 
           for extraction in aligned_extractions:
             per_doc[text_chunk.document_id].append(extraction)
@@ -543,7 +621,7 @@ class Annotator:
 
   def annotate_text(
       self,
-      text: str,
+      text: str = "",
       resolver: resolver_lib.AbstractResolver | None = None,
       max_char_buffer: int = 200,
       batch_length: int = 1,
@@ -553,6 +631,7 @@ class Annotator:
       context_window_chars: int | None = None,
       show_progress: bool = True,
       tokenizer: tokenizer_lib.Tokenizer | None = None,
+      images: Sequence[data.Image | str | pathlib.Path | bytes] | None = None,
       **kwargs,
   ) -> data.AnnotatedDocument:
     """Annotates text with NLP extractions for text input.
@@ -574,6 +653,7 @@ class Annotator:
         (disabled).
       show_progress: Whether to show progress bar. Defaults to True.
       tokenizer: Optional tokenizer instance.
+      images: Optional images to attach to the created Document.
       **kwargs: Additional arguments for inference and resolver_lib.
         Alignment settings go only to the resolver.
 
@@ -592,6 +672,7 @@ class Annotator:
             text=text,
             document_id=None,
             additional_context=additional_context,
+            images=images,
         )
     ]
 
@@ -622,6 +703,8 @@ class Annotator:
       num_chunks = len(text) // max_char_buffer + (
           1 if len(text) % max_char_buffer else 0
       )
+      if not text and images:
+        num_chunks = 1
 
       progress.print_extraction_summary(
           num_extractions,

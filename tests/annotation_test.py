@@ -1152,6 +1152,38 @@ class MultiPassHelperFunctionsTest(parameterized.TestCase):
               "class3",
           ],  # class2 excluded due to overlap
       ),
+      dict(
+          testcase_name="overlaps_within_first_pass_kept",
+          all_extractions=[
+              [
+                  data.Extraction(
+                      "class1", "text1", char_interval=data.CharInterval(0, 13)
+                  ),
+                  data.Extraction(
+                      "class2", "text2", char_interval=data.CharInterval(4, 8)
+                  ),
+              ],
+              [],
+          ],
+          expected_count=2,
+          expected_classes=["class1", "class2"],
+      ),
+      dict(
+          testcase_name="overlaps_within_later_pass_kept",
+          all_extractions=[
+              [],
+              [
+                  data.Extraction(
+                      "class1", "text1", char_interval=data.CharInterval(0, 13)
+                  ),
+                  data.Extraction(
+                      "class2", "text2", char_interval=data.CharInterval(4, 8)
+                  ),
+              ],
+          ],
+          expected_count=2,
+          expected_classes=["class1", "class2"],
+      ),
   )
   def test_merge_non_overlapping_extractions(
       self, all_extractions, expected_count, expected_classes

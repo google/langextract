@@ -48,6 +48,43 @@ def _is_openai_api(base_url: str | None) -> bool:
   return host == 'api.openai.com' or host.endswith('.api.openai.com')
 
 
+def _int_or_none(value: Any) -> int | None:
+  return (
+      value if isinstance(value, int) and not isinstance(value, bool) else None
+  )
+
+
+def _extract_openai_usage(
+    response: chat.ChatCompletion,
+) -> core_types.TokenUsage | None:
+  """Extract token usage from OpenAI ChatCompletion.usage if present."""
+  usage = getattr(response, 'usage', None)
+  if usage is None:
+    return None
+  prompt_tokens = _int_or_none(getattr(usage, 'prompt_tokens', None))
+  completion_tokens = _int_or_none(getattr(usage, 'completion_tokens', None))
+  total_tokens = _int_or_none(getattr(usage, 'total_tokens', None))
+  if (
+      prompt_tokens is None
+      and completion_tokens is None
+      and total_tokens is None
+  ):
+    return None
+  details = getattr(usage, 'prompt_tokens_details', None)
+  cached_tokens = _int_or_none(getattr(details, 'cached_tokens', None))
+  in_tok = prompt_tokens or 0
+  out_tok = completion_tokens or 0
+  return core_types.TokenUsage(
+      input_tokens=in_tok,
+      output_tokens=out_tok,
+      total_tokens=(
+          total_tokens if total_tokens is not None else in_tok + out_tok
+      ),
+      cached_tokens=cached_tokens or 0,
+      api_calls=1,
+  )
+
+
 @router.register(
     *patterns.OPENAI_PATTERNS,
     priority=patterns.OPENAI_PRIORITY,
@@ -329,7 +366,11 @@ class OpenAILanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           ' Consider raising max_output_tokens or lowering max_char_buffer.'
       )
 
-    return core_types.ScoredOutput(score=1.0, output=output_text)
+    return core_types.ScoredOutput(
+        score=1.0,
+        output=output_text,
+        usage=_extract_openai_usage(response),
+    )
 
   def infer_batch(
       self, prompts: Sequence[str], batch_size: int = 32

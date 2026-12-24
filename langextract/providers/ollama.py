@@ -139,6 +139,34 @@ OLLAMA_FORMAT_HANDLER = fh.FormatHandler(
 )
 
 
+def _extract_ollama_usage(
+    response: Mapping[str, Any],
+) -> core_types.TokenUsage | None:
+  """Extract token usage from Ollama response eval counts if present."""
+  prompt_tokens = response.get('prompt_eval_count')
+  eval_tokens = response.get('eval_count')
+  in_tok = (
+      prompt_tokens
+      if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool)
+      else None
+  )
+  out_tok = (
+      eval_tokens
+      if isinstance(eval_tokens, int) and not isinstance(eval_tokens, bool)
+      else None
+  )
+  if in_tok is None and out_tok is None:
+    return None
+  in_val = in_tok or 0
+  out_val = out_tok or 0
+  return core_types.TokenUsage(
+      input_tokens=in_val,
+      output_tokens=out_val,
+      total_tokens=in_val + out_val,
+      api_calls=1,
+  )
+
+
 @router.register(
     *patterns.OLLAMA_PATTERNS,
     priority=patterns.OLLAMA_PRIORITY,
@@ -309,7 +337,13 @@ class OllamaLanguageModel(base_model.BaseLanguageModel):
               **combined_kwargs,
           )
           output = self._extract_response_text(response)
-        yield [core_types.ScoredOutput(score=1.0, output=output)]
+        yield [
+            core_types.ScoredOutput(
+                score=1.0,
+                output=output,
+                usage=_extract_ollama_usage(response),
+            )
+        ]
       except exceptions.InferenceError:
         raise
       except Exception as e:

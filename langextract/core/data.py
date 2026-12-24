@@ -23,6 +23,7 @@ from langextract.core import tokenizer
 from langextract.core import types
 
 FormatType = types.FormatType  # Backward compat
+TokenUsage = types.TokenUsage
 
 EXTRACTIONS_KEY = "extractions"
 ATTRIBUTE_SUFFIX = "_attributes"
@@ -35,6 +36,7 @@ __all__ = [
     "AnnotatedDocument",
     "ExampleData",
     "FormatType",
+    "TokenUsage",
     "EXTRACTIONS_KEY",
     "ATTRIBUTE_SUFFIX",
 ]
@@ -181,6 +183,16 @@ class Document:
   def tokenized_text(self, value: tokenizer.TokenizedText) -> None:
     self._tokenized_text = value
 
+  @property
+  def usage(self) -> types.TokenUsage | None:
+    """Returns aggregated token usage for this document, if available."""
+    return self._usage
+
+  @usage.setter
+  def usage(self, value: types.TokenUsage | None) -> None:
+    """Sets aggregated token usage for this document."""
+    self._usage = value
+
   def with_additional_context(
       self, additional_context: str | None
   ) -> "Document":
@@ -223,6 +235,9 @@ class AnnotatedDocument:
   _tokenized_text: tokenizer.TokenizedText | None = dataclasses.field(
       init=False, default=None, repr=False, compare=False
   )
+  _usage: types.TokenUsage | None = dataclasses.field(
+      init=False, default=None, repr=False, compare=False
+  )
 
   def __init__(
       self,
@@ -230,10 +245,12 @@ class AnnotatedDocument:
       document_id: str | None = None,
       extractions: list[Extraction] | None = None,
       text: str | None = None,
+      usage: types.TokenUsage | None = None,
   ):
     self.extractions = extractions
     self.text = text
     self._document_id = document_id
+    self._usage = usage
 
   @property
   def document_id(self) -> str:
@@ -258,6 +275,16 @@ class AnnotatedDocument:
   @tokenized_text.setter
   def tokenized_text(self, value: tokenizer.TokenizedText) -> None:
     self._tokenized_text = value
+
+  @property
+  def usage(self) -> types.TokenUsage | None:
+    """Returns aggregated token usage for this document, if available."""
+    return self._usage
+
+  @usage.setter
+  def usage(self, value: types.TokenUsage | None) -> None:
+    """Sets aggregated token usage for this document."""
+    self._usage = value
 
 
 @dataclasses.dataclass

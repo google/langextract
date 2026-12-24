@@ -23,6 +23,7 @@ from typing import TypeAlias
 
 __all__ = [
     'ScoredOutput',
+    'TokenUsage',
     'FormatType',
     'ConstraintType',
     'Constraint',
@@ -67,11 +68,34 @@ class Constraint:
 
 
 @dataclasses.dataclass(frozen=True)
+class TokenUsage:
+  """Token usage statistics returned by a language model provider."""
+
+  input_tokens: int = 0
+  output_tokens: int = 0
+  total_tokens: int = 0
+  cached_tokens: int = 0
+  api_calls: int = 0
+
+  def __add__(self, other: TokenUsage) -> TokenUsage:
+    if not isinstance(other, TokenUsage):
+      return NotImplemented
+    return TokenUsage(
+        input_tokens=self.input_tokens + other.input_tokens,
+        output_tokens=self.output_tokens + other.output_tokens,
+        total_tokens=self.total_tokens + other.total_tokens,
+        cached_tokens=self.cached_tokens + other.cached_tokens,
+        api_calls=self.api_calls + other.api_calls,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
 class ScoredOutput:
   """Scored output from language model inference."""
 
   score: float | None = None
   output: str | None = None
+  usage: TokenUsage | None = dataclasses.field(default=None, compare=False)
 
   def __str__(self) -> str:
     score_str = '-' if self.score is None else f'{self.score:.2f}'

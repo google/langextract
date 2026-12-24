@@ -65,6 +65,40 @@ def _is_non_bool_integral(value: Any) -> bool:
   return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
+def _int_or_none(value: Any) -> int | None:
+  return (
+      value if isinstance(value, int) and not isinstance(value, bool) else None
+  )
+
+
+def _extract_gemini_usage(
+    response: genai_types.GenerateContentResponse,
+) -> core_types.TokenUsage | None:
+  """Extract token usage from Gemini's usage_metadata if present."""
+  meta = getattr(response, 'usage_metadata', None)
+  if meta is None:
+    return None
+  prompt_tokens = _int_or_none(getattr(meta, 'prompt_token_count', None))
+  output_tokens = _int_or_none(getattr(meta, 'candidates_token_count', None))
+  total_tokens = _int_or_none(getattr(meta, 'total_token_count', None))
+  cached_tokens = _int_or_none(
+      getattr(meta, 'cached_content_token_count', None)
+  )
+  if prompt_tokens is None and output_tokens is None and total_tokens is None:
+    return None
+  in_tok = prompt_tokens or 0
+  out_tok = output_tokens or 0
+  return core_types.TokenUsage(
+      input_tokens=in_tok,
+      output_tokens=out_tok,
+      total_tokens=(
+          total_tokens if total_tokens is not None else in_tok + out_tok
+      ),
+      cached_tokens=cached_tokens or 0,
+      api_calls=1,
+  )
+
+
 def _is_non_bool_real(value: Any) -> bool:
   """Return True when `value` is a real number, excluding bool."""
   return isinstance(value, numbers.Real) and not isinstance(value, bool)
@@ -502,7 +536,11 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
         and candidates[0].finish_reason == genai_types.FinishReason.MAX_TOKENS
     ):
       logging.warning(_TRUNCATED_OUTPUT_WARNING)
-    return core_types.ScoredOutput(score=1.0, output=output_text)
+    return core_types.ScoredOutput(
+        score=1.0,
+        output=output_text,
+        usage=_extract_gemini_usage(response),
+    )
 
   def infer(
       self, batch_prompts: Sequence[str], **kwargs

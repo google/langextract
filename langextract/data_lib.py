@@ -23,6 +23,7 @@ from typing import Any, Iterable, Mapping
 
 from langextract.core import data
 from langextract.core import tokenizer
+from langextract.core import types
 
 
 def enum_asdict_factory(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
@@ -79,6 +80,8 @@ def annotated_document_to_dict(
   result = dataclasses.asdict(adoc, dict_factory=enum_asdict_factory)
 
   result["document_id"] = adoc.document_id
+  if adoc.usage is not None:
+    result["usage"] = dataclasses.asdict(adoc.usage)
 
   return result
 
@@ -126,8 +129,14 @@ def dict_to_annotated_document(
 
     extractions.append(data.Extraction(**ext_dic))
 
+  raw_usage = adoc_dic.get("usage")
+  usage = (
+      types.TokenUsage(**raw_usage) if isinstance(raw_usage, Mapping) else None
+  )
+
   return data.AnnotatedDocument(
       document_id=adoc_dic.get("document_id"),
       text=adoc_dic.get("text"),
       extractions=None if raw_extractions is None else extractions,
+      usage=usage,
   )

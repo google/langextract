@@ -41,6 +41,7 @@ from langextract.core import data
 from langextract.core import exceptions
 from langextract.core import format_handler as fh
 from langextract.core import tokenizer as tokenizer_lib
+from langextract.core import types as core_types
 
 
 def _merge_non_overlapping_extractions(
@@ -317,6 +318,7 @@ class Annotator:
     per_doc: DefaultDict[str, list[data.Extraction]] = collections.defaultdict(
         list
     )
+    usage_by_doc: dict[str, core_types.TokenUsage] = {}
     next_emit_idx = 0
 
     def _capture_docs(src: Iterable[data.Document]) -> Iterator[data.Document]:
@@ -348,6 +350,7 @@ class Annotator:
             document_id=document_id,
             extractions=per_doc.get(document_id, []),
             text=doc_text_by_id.get(document_id, ""),
+            usage=usage_by_doc.pop(document_id, None),
         )
         per_doc.pop(document_id, None)
         doc_text_by_id.pop(document_id, None)
@@ -411,6 +414,14 @@ class Annotator:
           if not scored_outputs:
             raise exceptions.InferenceOutputError(
                 "No scored outputs from language model."
+            )
+
+          chunk_usage = getattr(scored_outputs[0], "usage", None)
+          if chunk_usage is not None:
+            doc_id = text_chunk.document_id
+            prev_usage = usage_by_doc.get(doc_id)
+            usage_by_doc[doc_id] = (
+                chunk_usage if prev_usage is None else prev_usage + chunk_usage
             )
 
           resolved_extractions = resolver.resolve(
@@ -481,6 +492,7 @@ class Annotator:
 
     document_extractions_by_pass: dict[str, list[list[data.Extraction]]] = {}
     document_texts: dict[str, str] = {}
+    document_usage_by_id: dict[str, core_types.TokenUsage] = {}
     # Preserve text up-front so we can emit documents even if later passes
     # produce no extractions.
     for _doc in document_list:
@@ -511,6 +523,13 @@ class Annotator:
         document_extractions_by_pass[doc_id].append(
             annotated_doc.extractions or []
         )
+        if annotated_doc.usage is not None:
+          prev_usage = document_usage_by_id.get(doc_id)
+          document_usage_by_id[doc_id] = (
+              annotated_doc.usage
+              if prev_usage is None
+              else prev_usage + annotated_doc.usage
+          )
 
     # Emit results strictly in original input order.
     for doc in document_list:
@@ -537,6 +556,7 @@ class Annotator:
           document_id=doc_id,
           extractions=merged_extractions,
           text=document_texts.get(doc_id, doc.text or ""),
+          usage=document_usage_by_id.get(doc_id),
       )
 
     logging.info("Sequential extraction passes completed.")
@@ -635,4 +655,5 @@ class Annotator:
         document_id=annotations[0].document_id,
         extractions=annotations[0].extractions,
         text=annotations[0].text,
+        usage=annotations[0].usage,
     )

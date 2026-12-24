@@ -290,23 +290,40 @@ def _build_highlighted_text(
 
   points.sort(key=sort_key)
 
+  def _open_span_html(span_point: SpanPoint) -> str:
+    colour = color_map.get(span_point.extraction.extraction_class, '#ffff8d')
+    highlight_class = (
+        ' lx-current-highlight' if span_point.span_idx == 0 else ''
+    )
+    return (
+        f'<span class="lx-highlight{highlight_class}"'
+        f' data-idx="{span_point.span_idx}"'
+        f' style="background-color:{colour};">'
+    )
+
   html_parts: list[str] = []
+  open_stack: list[SpanPoint] = []
   cursor = 0
   for point in points:
     if point.position > cursor:
       html_parts.append(html.escape(text[cursor : point.position]))
 
     if point.tag_type == TagType.START:
-      colour = color_map.get(point.extraction.extraction_class, '#ffff8d')
-      highlight_class = ' lx-current-highlight' if point.span_idx == 0 else ''
-
-      span_html = (
-          f'<span class="lx-highlight{highlight_class}"'
-          f' data-idx="{point.span_idx}" style="background-color:{colour};">'
-      )
-      html_parts.append(span_html)
+      html_parts.append(_open_span_html(point))
+      open_stack.append(point)
     else:  # point.tag_type == TagType.END
-      html_parts.append('</span>')
+      # Close any inner crossing spans, close the target span, then reopen
+      # the inner spans so HTML tags remain properly nested.
+      reopen: list[SpanPoint] = []
+      while open_stack:
+        top = open_stack.pop()
+        html_parts.append('</span>')
+        if top.span_idx == point.span_idx:
+          break
+        reopen.append(top)
+      for inner in reversed(reopen):
+        html_parts.append(_open_span_html(inner))
+        open_stack.append(inner)
 
     cursor = point.position
 

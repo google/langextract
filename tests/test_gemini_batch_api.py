@@ -27,6 +27,7 @@ from absl.testing import parameterized
 from google import genai
 from google.api_core import exceptions
 
+import langextract as lx
 from langextract.core import exceptions as core_exceptions
 from langextract.providers import gemini
 from langextract.providers import gemini_batch as gb
@@ -125,6 +126,72 @@ class TestGeminiBatchAPI(absltest.TestCase):
     self.mock_blob.upload_from_filename.assert_called()
 
     mock_client.batches.create.assert_called()
+
+  @mock.patch.object(genai, "Client", autospec=True)
+  def test_batch_multipart_json_grounds_extraction(self, mock_client_cls):
+    mock_client = mock_client_cls.return_value
+    mock_client.vertexai = True
+    mock_client.batches.create.return_value = create_mock_batch_job()
+    mock_client.batches.get.return_value = create_mock_batch_job()
+    self.mock_storage_client.create_bucket.return_value = self.mock_bucket
+
+    output_blob = mock.create_autospec(gb.storage.Blob, instance=True)
+    output_blob.name = "output.jsonl"
+    line = json.dumps({
+        "key": "idx-0",
+        "response": {
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"text": "I will look for a name.", "thought": True},
+                        {"text": '{"extractions": [{"person": "'},
+                        {"text": 'Ada"}]}'},
+                    ],
+                }
+            }]
+        },
+    })
+    output_blob.open.return_value.__enter__.return_value = io.StringIO(line)
+    self.mock_bucket.list_blobs.return_value = [output_blob]
+
+    model = gemini.GeminiLanguageModel(
+        model_id="gemini-3.5-flash",
+        vertexai=True,
+        project="test-project",
+        location=gb._DEFAULT_LOCATION,
+        batch={
+            "enabled": True,
+            "threshold": 1,
+            "enable_caching": False,
+            "retention_days": None,
+        },
+    )
+
+    result = lx.extract(
+        "Ada wrote.",
+        prompt_description="Extract names.",
+        examples=[
+            lx.data.ExampleData(
+                text="Grace spoke.",
+                extractions=[lx.data.Extraction("person", "Grace")],
+            )
+        ],
+        model=model,
+        fence_output=False,
+        use_schema_constraints=False,
+        show_progress=False,
+    )
+
+    self.assertLen(result.extractions, 1)
+    extraction = result.extractions[0]
+    self.assertEqual(extraction.extraction_class, "person")
+    self.assertEqual(extraction.extraction_text, "Ada")
+    self.assertEqual(extraction.char_interval, lx.data.CharInterval(0, 3))
+    self.assertEqual(
+        extraction.alignment_status, lx.data.AlignmentStatus.MATCH_EXACT
+    )
+    mock_client.batches.create.assert_called_once()
+    mock_client.models.generate_content.assert_not_called()
 
   @mock.patch.object(genai, "Client", autospec=True)
   def test_realtime_when_disabled(self, mock_client_cls):
@@ -601,6 +668,52 @@ class BatchParseItemTest(parameterized.TestCase):
     self.assertEqual(raised.exception.provider, "Gemini")
     self.assertEmpty(outputs)
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="split_text",
+          parts=[{"text": "first "}, {"text": "second"}],
+          expected="first second",
+      ),
+      dict(
+          testcase_name="thought_and_answer",
+          parts=[
+              {"text": "summary", "thought": True},
+              {"text": "answer", "thoughtSignature": "eA=="},
+          ],
+          expected="answer",
+      ),
+      dict(
+          testcase_name="non_text_and_malformed_parts",
+          parts=[
+              {"functionCall": {"name": "lookup"}},
+              None,
+              {"text": 42},
+              {"text": "answer", "thought": False},
+          ],
+          expected="answer",
+      ),
+      dict(
+          testcase_name="no_text_in_first_candidate",
+          parts=[{"functionCall": {"name": "lookup"}}],
+          expected="",
+      ),
+  )
+  def test_vertex_collects_text_parts_from_first_candidate(
+      self, parts, expected
+  ):
+    outputs = {}
+    line = json.dumps({
+        "key": "idx-2",
+        "response": {
+            "candidates": [
+                {"content": {"parts": parts}},
+                {"content": {"parts": [{"text": "other candidate"}]}},
+            ]
+        },
+    })
+    gb._parse_batch_line(line, outputs, gb.BatchConfig())
+    self.assertDictEqual(outputs, {2: expected})
+
   def test_empty_vertex_status_preserves_text(self):
     outputs = {}
     response = json.loads(_create_batch_response(2, "third"))
@@ -783,6 +896,16 @@ class BatchParseItemTest(parameterized.TestCase):
           testcase_name="candidate_numeric",
           response={"candidates": [{"finishReason": 3}]},
           diagnostic="finish_reason=3",
+      ),
+      dict(
+          testcase_name="thought_only",
+          response={
+              "candidates": [{
+                  "finishReason": "SAFETY",
+                  "content": {"parts": [{"text": "summary", "thought": True}]},
+              }]
+          },
+          diagnostic="finish_reason=SAFETY",
       ),
       dict(
           testcase_name="explicit_empty_text",

@@ -150,15 +150,15 @@ class FormatModeSchema(BaseSchema):
 
   def sync_with_provider_kwargs(self, kwargs: dict[str, Any]) -> None:
     """Sync format type with provider kwargs."""
-    if "format_type" in kwargs:
-      self.format_type = kwargs["format_type"]
-      self._format = (
-          "json" if self.format_type == types.FormatType.JSON else "yaml"
-      )
-    if "format" in kwargs:
+    if kwargs.get("format") is not None:
       self._format = kwargs["format"]
       self.format_type = (
           types.FormatType.JSON
           if self._format == "json"
           else types.FormatType.YAML
+      )
+    if kwargs.get("format_type") is not None:
+      self.format_type = kwargs["format_type"]
+      self._format = (
+          "json" if self.format_type == types.FormatType.JSON else "yaml"
       )

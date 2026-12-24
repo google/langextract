@@ -411,6 +411,7 @@ class ChunkIterator:
     self.max_char_buffer = max_char_buffer
     self.sentence_iter = SentenceIterator(self.tokenized_text)
     self.broken_sentence = False
+    self._pending_sentence: tokenizer_lib.TokenInterval | None = None
 
     # TODO: Refactor redundancy between document and text.
     if document is None:
@@ -438,17 +439,35 @@ class ChunkIterator:
         char_interval.end_pos - char_interval.start_pos
     ) > self.max_char_buffer
 
+  def _rewind_sentence_iter(
+      self, next_pos: int, sentence: tokenizer_lib.TokenInterval
+  ) -> None:
+    if next_pos < sentence.end_index - 1:
+      self._pending_sentence = create_token_interval(
+          next_pos, sentence.end_index
+      )
+      self.sentence_iter = SentenceIterator(
+          self.tokenized_text, curr_token_pos=sentence.end_index
+      )
+    else:
+      self._pending_sentence = None
+      self.sentence_iter = SentenceIterator(
+          self.tokenized_text, curr_token_pos=next_pos
+      )
+
   def __next__(self) -> TextChunk:
-    sentence = next(self.sentence_iter)
+    if self._pending_sentence is not None:
+      sentence = self._pending_sentence
+      self._pending_sentence = None
+    else:
+      sentence = next(self.sentence_iter)
     # If the next token is greater than the max_char_buffer, let it be the
     # entire chunk.
     curr_chunk = create_token_interval(
         sentence.start_index, sentence.start_index + 1
     )
     if self._tokens_exceed_buffer(curr_chunk):
-      self.sentence_iter = SentenceIterator(
-          self.tokenized_text, curr_token_pos=sentence.start_index + 1
-      )
+      self._rewind_sentence_iter(sentence.start_index + 1, sentence)
       self.broken_sentence = curr_chunk.end_index < sentence.end_index
       return TextChunk(
           token_interval=curr_chunk,
@@ -471,9 +490,7 @@ class ChunkIterator:
           curr_chunk = create_token_interval(
               curr_chunk.start_index, start_of_new_line
           )
-        self.sentence_iter = SentenceIterator(
-            self.tokenized_text, curr_token_pos=curr_chunk.end_index
-        )
+        self._rewind_sentence_iter(curr_chunk.end_index, sentence)
         self.broken_sentence = True
         return TextChunk(
             token_interval=curr_chunk,
@@ -490,9 +507,7 @@ class ChunkIterator:
             curr_chunk.start_index, sentence.end_index
         )
         if self._tokens_exceed_buffer(test_chunk):
-          self.sentence_iter = SentenceIterator(
-              self.tokenized_text, curr_token_pos=curr_chunk.end_index
-          )
+          self._pending_sentence = sentence
           return TextChunk(
               token_interval=curr_chunk,
               document=self.document,

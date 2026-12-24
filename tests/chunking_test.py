@@ -560,6 +560,24 @@ class TextChunkPropertyTest(parameterized.TestCase):
       self.assertIsNone(chunk.document_text)
     self.assertEqual(chunk.additional_context, expected_context)
 
+  def test_long_sentence_is_not_rescanned_for_every_chunk(self):
+    from unittest import mock
+
+    text = " ".join(["word"] * 100)
+    tok = tokenizer.RegexTokenizer()
+    tokenized = tok.tokenize(text)
+    with mock.patch.object(
+        tokenizer, "find_sentence_range", wraps=tokenizer.find_sentence_range
+    ) as spy:
+      chunks = list(
+          chunking.ChunkIterator(
+              tokenized, max_char_buffer=25, tokenizer_impl=tok
+          )
+      )
+
+    self.assertGreater(len(chunks), 10)
+    self.assertEqual(spy.call_count, 1)
+
 
 if __name__ == "__main__":
   absltest.main()

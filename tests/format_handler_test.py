@@ -255,6 +255,29 @@ class FormatHandlerTest(parameterized.TestCase):
     self.assertEqual(parsed[0]["test"], "value")
     self.assertEqual(parsed[0]["test_attributes"]["key"], "data")
 
+  @parameterized.named_parameters(
+      dict(testcase_name="json", format_type=data.FormatType.JSON),
+      dict(testcase_name="yaml", format_type=data.FormatType.YAML),
+  )
+  def test_example_keeps_non_ascii_text_unescaped(self, format_type):
+    """Test that the model sees example text as written, not as escapes."""
+    handler = format_handler.FormatHandler(format_type=format_type)
+    extraction = data.Extraction(
+        extraction_class="症状",
+        extraction_text="頭痛 crème 👍",
+        attributes={"重症度": "軽い"},
+    )
+
+    formatted = handler.format_extraction_example([extraction])
+
+    for text in ("症状", "頭痛 crème 👍", "重症度", "軽い"):
+      with self.subTest(text=text):
+        self.assertIn(text, formatted)
+    self.assertEqual(
+        handler.parse_output(formatted),
+        [{"症状": "頭痛 crème 👍", "症状_attributes": {"重症度": "軽い"}}],
+    )
+
 
 class NonGeminiModelParsingTest(parameterized.TestCase):
   """Regression tests for non-Gemini model parsing edge cases."""

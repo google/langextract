@@ -348,7 +348,7 @@ class FormatHandler:
         raise
       # Reasoning models (DeepSeek-R1, QwQ) emit <think> tags before JSON.
       if _THINK_TAG_RE.search(content):
-        stripped = _THINK_TAG_RE.sub("", content).strip()
+        stripped = _THINK_TAG_RE.sub("", content)
         if self.format_type == data.FormatType.YAML:
           return safe_load_yaml(stripped)
         return json.loads(stripped)
@@ -368,7 +368,7 @@ class FormatHandler:
         blocks found.
     """
     if not self.use_fences:
-      return text.strip()
+      return text
 
     matches = list(_FENCE_RE.finditer(text))
 
@@ -393,10 +393,10 @@ class FormatHandler:
           raise exceptions.FormatParseError(
               "Multiple fenced blocks found. Expected exactly one."
           )
-      return candidates[0].group("body").strip()
+      return candidates[0].group("body")
 
     if len(candidates) == 1:
-      return candidates[0].group("body").strip()
+      return candidates[0].group("body")
     elif len(candidates) > 1:
       raise exceptions.FormatParseError(
           "Multiple fenced blocks found. Expected exactly one."
@@ -404,12 +404,12 @@ class FormatHandler:
 
     if matches:
       if not self.strict_fences and len(matches) == 1:
-        return matches[0].group("body").strip()
+        return matches[0].group("body")
       raise exceptions.FormatParseError(
           f"No {self.format_type.value} code block found."
       )
 
-    return text.strip()
+    return text
 
   # ---- Backward compatibility methods (to be removed in v2.0.0) ----
 

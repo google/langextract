@@ -625,5 +625,82 @@ class YamlAliasRejectionTest(parameterized.TestCase):
     self.assertEqual(handler.parse_output(yaml_output), expected)
 
 
+class YamlBlockScalarWhitespaceTest(parameterized.TestCase):
+  """Tests that YAML block scalar chomping indicators are preserved."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="clip_raw",
+          use_fences=False,
+          yaml_output="extractions:\n  - note: |\n      First\n      Second\n",
+          expected="First\nSecond\n",
+      ),
+      dict(
+          testcase_name="keep_raw",
+          use_fences=False,
+          yaml_output=(
+              "extractions:\n  - note: |+\n      First\n      Second\n\n"
+          ),
+          expected="First\nSecond\n\n",
+      ),
+      dict(
+          testcase_name="strip_raw",
+          use_fences=False,
+          yaml_output="extractions:\n  - note: |-\n      First\n      Second\n",
+          expected="First\nSecond",
+      ),
+      dict(
+          testcase_name="clip_fenced",
+          use_fences=True,
+          yaml_output=(
+              "```yaml\n"
+              "extractions:\n  - note: |\n      First\n      Second\n"
+              "```"
+          ),
+          expected="First\nSecond\n",
+      ),
+      dict(
+          testcase_name="keep_fenced",
+          use_fences=True,
+          yaml_output=(
+              "```yaml\n"
+              "extractions:\n  - note: |+\n      First\n      Second\n\n"
+              "```"
+          ),
+          expected="First\nSecond\n\n",
+      ),
+      dict(
+          testcase_name="strip_fenced",
+          use_fences=True,
+          yaml_output=(
+              "```yaml\n"
+              "extractions:\n  - note: |-\n      First\n      Second\n"
+              "```"
+          ),
+          expected="First\nSecond",
+      ),
+      dict(
+          testcase_name="clip_after_think_tags",
+          use_fences=False,
+          yaml_output=(
+              "<think>reasoning</think>\n"
+              "extractions:\n  - note: |\n      First\n      Second\n"
+          ),
+          expected="First\nSecond\n",
+      ),
+  )
+  def test_preserves_yaml_block_scalar_trailing_newlines(
+      self, use_fences, yaml_output, expected
+  ):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=use_fences,
+    )
+    parsed = handler.parse_output(yaml_output)
+    self.assertEqual(parsed, [{"note": expected}])
+
+
 if __name__ == "__main__":
   absltest.main()

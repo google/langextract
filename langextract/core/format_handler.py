@@ -221,6 +221,7 @@ class FormatHandler:
           Dumper=_NoAliasSafeDumper,
           default_flow_style=False,
           sort_keys=False,
+          allow_unicode=True,
       )
     else:
       formatted = json.dumps(payload, indent=2, ensure_ascii=False)

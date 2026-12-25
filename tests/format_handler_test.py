@@ -624,16 +624,15 @@ class YamlAliasRejectionTest(parameterized.TestCase):
     )
     self.assertEqual(handler.parse_output(yaml_output), expected)
 
+
 class YamlBlockScalarWhitespaceTest(parameterized.TestCase):
   """Tests that YAML block scalar chomping indicators are preserved."""
-  
-@parameterized.named_parameters(
+
+  @parameterized.named_parameters(
       dict(
           testcase_name="clip_raw",
           use_fences=False,
-          yaml_output=(
-              "extractions:\n  - note: |\n      First\n      Second\n"
-          ),
+          yaml_output="extractions:\n  - note: |\n      First\n      Second\n",
           expected="First\nSecond\n",
       ),
       dict(
@@ -647,9 +646,7 @@ class YamlBlockScalarWhitespaceTest(parameterized.TestCase):
       dict(
           testcase_name="strip_raw",
           use_fences=False,
-          yaml_output=(
-              "extractions:\n  - note: |-\n      First\n      Second\n"
-          ),
+          yaml_output="extractions:\n  - note: |-\n      First\n      Second\n",
           expected="First\nSecond",
       ),
       dict(
@@ -703,6 +700,7 @@ class YamlBlockScalarWhitespaceTest(parameterized.TestCase):
     )
     parsed = handler.parse_output(yaml_output)
     self.assertEqual(parsed, [{"note": expected}])
-    
+
+
 if __name__ == "__main__":
   absltest.main()

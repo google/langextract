@@ -533,6 +533,19 @@ def _is_end_of_sentence_token(
       .char_interval.start_pos : tokens[current_idx]
       .char_interval.end_pos
   ]
+  current_token = tokens[current_idx]
+  if current_token_text == "." and 0 < current_idx < len(tokens) - 1:
+    previous_token = tokens[current_idx - 1]
+    next_token = tokens[current_idx + 1]
+    if (
+        previous_token.token_type == TokenType.NUMBER
+        and next_token.token_type == TokenType.NUMBER
+        and previous_token.char_interval.end_pos
+        == current_token.char_interval.start_pos
+        and current_token.char_interval.end_pos
+        == next_token.char_interval.start_pos
+    ):
+      return False
   if _END_OF_SENTENCE_PATTERN.search(current_token_text):
     if current_idx > 0:
       prev_token_text = text[

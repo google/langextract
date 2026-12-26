@@ -871,6 +871,34 @@ class TokensTextTest(parameterized.TestCase):
 
 class SentenceRangeTest(parameterized.TestCase):
 
+  @parameterized.parameters(
+      tokenizer.RegexTokenizer,
+      tokenizer.UnicodeTokenizer,
+  )
+  def test_decimal_does_not_end_sentence(self, tokenizer_impl):
+    text = "Dose was 2.5 mg. Next dose."
+    tokenized = tokenizer_impl().tokenize(text)
+    interval = tokenizer.find_sentence_range(text, tokenized.tokens, 0)
+    self.assertEqual(
+        tokenizer.tokens_text(tokenized, interval),
+        "Dose was 2.5 mg.",
+    )
+
+  @parameterized.parameters(
+      tokenizer.RegexTokenizer,
+      tokenizer.UnicodeTokenizer,
+  )
+  def test_period_between_spaced_numbers_ends_sentence(self, tokenizer_impl):
+    text = "Dose was 2. 5 mg followed."
+    tokenized = tokenizer_impl().tokenize(text)
+
+    interval = tokenizer.find_sentence_range(text, tokenized.tokens, 0)
+
+    self.assertEqual(
+        tokenizer.tokens_text(tokenized, interval),
+        "Dose was 2.",
+    )
+
   @parameterized.named_parameters(
       dict(
           testcase_name="simple_sentence",

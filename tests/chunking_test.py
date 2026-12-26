@@ -341,6 +341,25 @@ class ChunkIteratorTest(absltest.TestCase):
     self.assertEqual(text_chunk.document_text, mock_tokenized_text)
     self.assertEqual(text_chunk.chunk_text, text)
 
+  def test_decimal_stays_in_chunk(self):
+    text = "Dose was 2.5 mg. Next dose."
+    for tokenizer_impl in (
+        tokenizer.RegexTokenizer(),
+        tokenizer.UnicodeTokenizer(),
+    ):
+      with self.subTest(tokenizer=type(tokenizer_impl).__name__):
+        chunks = list(
+            chunking.ChunkIterator(
+                text,
+                max_char_buffer=12,
+                tokenizer_impl=tokenizer_impl,
+            )
+        )
+        self.assertEqual(
+            [chunk.chunk_text for chunk in chunks],
+            ["Dose was 2.5", "mg.", "Next dose."],
+        )
+
 
 class BatchingTest(parameterized.TestCase):
 
@@ -396,19 +415,19 @@ class BatchingTest(parameterized.TestCase):
               ),
               chunking.TextChunk(
                   token_interval=tokenizer.TokenInterval(
-                      start_index=10, end_index=14
+                      start_index=10, end_index=15
                   ),
                   document=_SAMPLE_DOCUMENT,
               ),
               chunking.TextChunk(
                   token_interval=tokenizer.TokenInterval(
-                      start_index=14, end_index=19
+                      start_index=15, end_index=20
                   ),
                   document=_SAMPLE_DOCUMENT,
               ),
               chunking.TextChunk(
                   token_interval=tokenizer.TokenInterval(
-                      start_index=19, end_index=22
+                      start_index=20, end_index=22
                   ),
                   document=_SAMPLE_DOCUMENT,
               ),

@@ -23,6 +23,7 @@ from unittest import mock
 from absl.testing import parameterized
 import requests
 
+from langextract import data_lib
 from langextract import io
 from langextract.core import data
 
@@ -41,6 +42,125 @@ class _ClosingTracker:
 
 
 class IoTest(unittest.TestCase):
+
+  def test_converters_preserve_repeated_amount_location(self):
+    # The caller already matched the amount due on page 2. Looking up the
+    # amount again by value would find the quote on page 1 first.
+    text = 'Quote: €42\nAmount due: €42'
+    amount = '€42'
+    start = text.rindex(amount)
+    document = data.AnnotatedDocument(
+        document_id='pdf-1',
+        text=text,
+        extractions=[
+            data.Extraction(
+                extraction_class='amount',
+                extraction_text=amount,
+                char_interval=data.CharInterval(start, start + len(amount)),
+            )
+        ],
+    )
+    provenance = {
+        'source': 'invoice.pdf',
+        'extractions': {'0': [{'page_no': 2, 'bbox': [10, 20, 30, 40]}]},
+    }
+    setattr(document, 'pdf_provenance', provenance)
+
+    def serialize(doc):
+      record = data_lib.annotated_document_to_dict(doc)
+      record['pdf_provenance'] = getattr(doc, 'pdf_provenance')
+      return record
+
+    def deserialize(record):
+      doc = data_lib.dict_to_annotated_document(record)
+      setattr(doc, 'pdf_provenance', record['pdf_provenance'])
+      return doc
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      io.save_annotated_documents(
+          iter([document]),
+          output_dir=tmpdir,
+          show_progress=False,
+          serializer=serialize,
+      )
+      path = pathlib.Path(tmpdir) / 'data.jsonl'
+      (restored,) = io.load_annotated_documents_jsonl(
+          path, show_progress=False, deserializer=deserialize
+      )
+      (standard,) = io.load_annotated_documents_jsonl(path, show_progress=False)
+
+    self.assertEqual(restored.document_id, document.document_id)
+    self.assertEqual(restored.text, document.text)
+    self.assertEqual(restored.extractions, document.extractions)
+    self.assertEqual(getattr(restored, 'pdf_provenance'), provenance)
+    self.assertIsNot(getattr(restored, 'pdf_provenance'), provenance)
+    self.assertEqual(standard.extractions, document.extractions)
+
+  def test_default_save_uses_standard_record(self):
+    document = data.AnnotatedDocument(
+        document_id='doc-1', text='hello', extractions=[]
+    )
+    setattr(document, 'pdf_provenance', {'source': 'example.pdf'})
+    with tempfile.TemporaryDirectory() as tmpdir:
+      io.save_annotated_documents(
+          iter([document]), output_dir=tmpdir, show_progress=False
+      )
+      record = json.loads(
+          (pathlib.Path(tmpdir) / 'data.jsonl').read_text(encoding='utf-8')
+      )
+    self.assertEqual(record, data_lib.annotated_document_to_dict(document))
+    self.assertNotIn('pdf_provenance', record)
+
+  def test_deserializer_is_lazy_and_skips_blank_lines(self):
+    converter = mock.Mock(side_effect=data_lib.dict_to_annotated_document)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      path = pathlib.Path(tmpdir) / 'data.jsonl'
+      path.write_text(
+          '\n{"document_id": "first"}\n \n{"document_id": "second"}\n',
+          encoding='utf-8',
+      )
+      documents = io.load_annotated_documents_jsonl(
+          path, show_progress=False, deserializer=converter
+      )
+      converter.assert_not_called()
+      self.assertEqual(next(documents).document_id, 'first')
+      converter.assert_called_once_with({'document_id': 'first'})
+      self.assertEqual([doc.document_id for doc in documents], ['second'])
+      self.assertEqual(converter.call_count, 2)
+
+  def test_serializer_error_closes_progress_bar(self):
+    tracker = _ClosingTracker()
+    converter = mock.Mock(side_effect=ValueError('invalid provenance'))
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch.object(
+          io.progress,
+          'create_save_progress_bar',
+          autospec=True,
+          return_value=tracker,
+      ):
+        with self.assertRaisesRegex(ValueError, 'invalid provenance'):
+          io.save_annotated_documents(
+              iter([data.AnnotatedDocument(text='hello')]),
+              output_dir=tmpdir,
+              serializer=converter,
+          )
+    self.assertTrue(tracker.closed)
+
+  def test_deserializer_error_closes_progress_bar(self):
+    tracker = _ClosingTracker()
+    converter = mock.Mock(side_effect=ValueError('invalid provenance'))
+    with tempfile.TemporaryDirectory() as tmpdir:
+      path = pathlib.Path(tmpdir) / 'data.jsonl'
+      path.write_text('{}\n', encoding='utf-8')
+      with mock.patch.object(
+          io.progress,
+          'create_load_progress_bar',
+          autospec=True,
+          return_value=tracker,
+      ):
+        with self.assertRaisesRegex(ValueError, 'invalid provenance'):
+          list(io.load_annotated_documents_jsonl(path, deserializer=converter))
+    self.assertTrue(tracker.closed)
 
   def test_save_annotated_documents_closes_progress_bar_on_generator_error(
       self,

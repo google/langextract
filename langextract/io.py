@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import abc
+from collections.abc import Callable
 import dataclasses
 import ipaddress
 import json
@@ -89,6 +90,10 @@ def save_annotated_documents(
     output_dir: pathlib.Path | str | None = None,
     output_name: str = 'data.jsonl',
     show_progress: bool = True,
+    *,
+    serializer: (
+        Callable[[data.AnnotatedDocument], dict[str, Any]] | None
+    ) = None,
 ) -> None:
   """Saves annotated documents to a JSON Lines file.
 
@@ -101,11 +106,17 @@ def save_annotated_documents(
       it first (reject `..`, absolute paths, etc.) to avoid writing
       outside `output_dir`.
     show_progress: Whether to show a progress bar during saving.
+    serializer: Converts each document to a JSON-serializable dict. Defaults
+      to data_lib.annotated_document_to_dict. To keep standard readers
+      compatible, extend that dict with extra top-level fields.
 
   Raises:
     IOError: If the output directory cannot be created.
     InvalidDatasetError: If no documents are produced.
   """
+  if serializer is None:
+    serializer = data_lib.annotated_document_to_dict
+
   if output_dir is None:
     output_dir = pathlib.Path('test_output')
   else:
@@ -128,7 +139,7 @@ def save_annotated_documents(
         if not adoc.document_id:
           continue
 
-        doc_dict = data_lib.annotated_document_to_dict(adoc)
+        doc_dict = serializer(adoc)
         f.write(json.dumps(doc_dict, ensure_ascii=False) + '\n')
         has_data = True
         doc_count += 1
@@ -146,12 +157,19 @@ def save_annotated_documents(
 def load_annotated_documents_jsonl(
     jsonl_path: pathlib.Path,
     show_progress: bool = True,
+    *,
+    deserializer: (
+        Callable[[dict[str, Any]], data.AnnotatedDocument] | None
+    ) = None,
 ) -> Iterator[data.AnnotatedDocument]:
   """Loads annotated documents from a JSON Lines file.
 
   Args:
     jsonl_path: The file path to the JSON Lines file.
     show_progress: Whether to show a progress bar during loading.
+    deserializer: Converts each decoded JSON record to an AnnotatedDocument.
+      Defaults to data_lib.dict_to_annotated_document. Supply a matching
+      converter to restore fields added by a custom serializer.
 
   Yields:
     AnnotatedDocument objects.
@@ -159,6 +177,9 @@ def load_annotated_documents_jsonl(
   Raises:
     IOError: If the file does not exist or is invalid.
   """
+  if deserializer is None:
+    deserializer = data_lib.dict_to_annotated_document
+
   if not os.path.exists(jsonl_path):
     raise IOError(f'File does not exist: {jsonl_path}')
 
@@ -184,7 +205,7 @@ def load_annotated_documents_jsonl(
           continue
         doc_dict = json.loads(line)
         doc_count += 1
-        yield data_lib.dict_to_annotated_document(doc_dict)
+        yield deserializer(doc_dict)
   finally:
     progress_bar.close()
 

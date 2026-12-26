@@ -14,12 +14,11 @@
 
 """Tests for comparing saved LangExtract extractions."""
 
+from pathlib import Path
 import runpy
 import unittest
-from pathlib import Path
 
 from langextract.core import data
-
 
 _COMPARE_MODULE = runpy.run_path(
     str(

@@ -46,6 +46,39 @@ _FENCE_RE = re.compile(
 _THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
 
 
+class _JsonFloat(float):
+  """A float whose str() is the number as written in the JSON.
+
+  str(float("10.50")) is "10.5", which no longer matches the source text.
+  """
+
+  _literal: str
+
+  def __new__(cls, literal: str) -> _JsonFloat:
+    value = super().__new__(cls, literal)
+    value._literal = literal
+    return value
+
+  def __str__(self) -> str:
+    return self._literal
+
+
+def _load_json(content: str) -> Any:
+  """Loads JSON, keeping the written form of floats."""
+  return json.loads(content, parse_float=_JsonFloat)
+
+
+def _to_plain_floats(value: Any) -> Any:
+  """Replaces every _JsonFloat inside value with a regular float."""
+  if isinstance(value, _JsonFloat):
+    return float(value)
+  if isinstance(value, dict):
+    return {k: _to_plain_floats(v) for k, v in value.items()}
+  if isinstance(value, list):
+    return [_to_plain_floats(v) for v in value]
+  return value
+
+
 class _NoAliasSafeLoader(yaml.SafeLoader):
   """YAML SafeLoader that disallows aliases to prevent expansion DoS."""
 
@@ -321,7 +354,15 @@ class FormatHandler:
               "All extraction keys must be strings (got a non-string key)."
           )
 
-    return items
+    # Extraction values become text, so they keep their written form.
+    # Attributes stay regular floats.
+    return [
+        {
+            k: v if isinstance(v, _JsonFloat) else _to_plain_floats(v)
+            for k, v in item.items()
+        }
+        for item in items
+    ]
 
   def _add_fences(self, content: str) -> str:
     """Add code fences around content."""
@@ -342,7 +383,7 @@ class FormatHandler:
     try:
       if self.format_type == data.FormatType.YAML:
         return safe_load_yaml(content)
-      return json.loads(content)
+      return _load_json(content)
     except (yaml.YAMLError, json.JSONDecodeError):
       if strict:
         raise
@@ -351,7 +392,7 @@ class FormatHandler:
         stripped = _THINK_TAG_RE.sub("", content).strip()
         if self.format_type == data.FormatType.YAML:
           return safe_load_yaml(stripped)
-        return json.loads(stripped)
+        return _load_json(stripped)
       raise
 
   def _extract_content(self, text: str) -> str:

@@ -275,6 +275,29 @@ class NonGeminiModelParsingTest(parameterized.TestCase):
     self.assertLen(parsed, 1)
     self.assertEqual(parsed[0]["person"], "Alice")
 
+  @parameterized.named_parameters(
+      dict(testcase_name="plain", prefix=""),
+      dict(testcase_name="after_think_tag", prefix="<think>ok</think>"),
+  )
+  def test_json_floats_keep_written_form_outside_attributes(self, prefix):
+    handler = format_handler.FormatHandler(use_fences=False)
+
+    parsed = handler.parse_output(
+        prefix
+        + '{"extractions": [{"price": 10.50, "price_attributes":'
+        ' {"tax": 1.50, "rates": [0.10], "extra": {"fee": 2.0}}}]}'
+    )
+
+    self.assertEqual(parsed[0]["price"], 10.5)
+    self.assertEqual(str(parsed[0]["price"]), "10.50")
+    attributes = parsed[0]["price_attributes"]
+    self.assertEqual(
+        attributes, {"tax": 1.5, "rates": [0.1], "extra": {"fee": 2.0}}
+    )
+    self.assertIs(type(attributes["tax"]), float)
+    self.assertIs(type(attributes["rates"][0]), float)
+    self.assertIs(type(attributes["extra"]["fee"]), float)
+
   def test_top_level_list_accepted_as_fallback(self):
     # Some models return [...] instead of {"extractions": [...]}
     handler = format_handler.FormatHandler(

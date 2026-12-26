@@ -1972,6 +1972,33 @@ class ResolverTest(parameterized.TestCase):
 
     self.assertEmpty(aligned)
 
+  @parameterized.named_parameters(
+      dict(testcase_name="trailing_zero", number="10.50"),
+      dict(testcase_name="small_decimal", number="0.00005"),
+      dict(testcase_name="many_digits", number="0.12345678901234567890"),
+  )
+  def test_resolve_and_align_keep_json_float_as_written(self, number):
+    resolver = resolver_lib.Resolver(
+        fence_output=False, format_type=data.FormatType.JSON
+    )
+    source_text = f"The amount is {number} per unit."
+
+    aligned = list(
+        resolver.align(
+            resolver.resolve(f'{{"extractions": [{{"amount": {number}}}]}}'),
+            source_text,
+            token_offset=0,
+            char_offset=0,
+        )
+    )
+
+    self.assertLen(aligned, 1)
+    self.assertEqual(aligned[0].extraction_text, number)
+    self.assertEqual(
+        aligned[0].alignment_status, data.AlignmentStatus.MATCH_EXACT
+    )
+    assert_char_interval_match_source(self, source_text, aligned)
+
   def test_resolve_parse_error_suppressed_logs_opt_out(self):
     test_input = "```json\n```not valid at all"
     with mock.patch.object(resolver_lib, "logging", autospec=True) as mock_log:

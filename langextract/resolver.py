@@ -57,10 +57,8 @@ class LcsSpan(typing.NamedTuple):
 
 _FUZZY_ALIGNMENT_MIN_THRESHOLD = 0.75
 _FUZZY_ALIGNMENT_MIN_DENSITY = 1 / 3
-# Upper bounds on the O(n * m^2) time / O(m^2) memory LCS DP in _best_lcs_spans.
-# _MAX_LCS_EXTRACTION_TOKENS caps O(m^2) rolling-table memory; _MAX_LCS_DP_OPS
-# caps worst-case DP work per extraction while keeping valid fuzzy matches
-# within typical chunk sizes intact.
+# Keep the original n * m^2 admission budget and token cap even though the
+# DP now costs O(n * m). Larger inputs must still warn and remain unaligned.
 _MAX_LCS_EXTRACTION_TOKENS: Final[int] = 256
 _MAX_LCS_DP_OPS: Final[int] = 25_000_000
 _FUZZY_ALGORITHM_LCS = "lcs"
@@ -1388,11 +1386,8 @@ def _best_lcs_spans(
 ) -> dict[int, LcsSpan]:
   """Finds the tightest source span for each achievable match count.
 
-  Runs an O(n * m^2) time / O(m^2) memory DP with rolling rows on the
-  i dimension. For each (i, j, k), tracks the latest source index s
-  such that source[s..i) contains at least k tokens of extraction[0..j)
-  as a subsequence. Preferring later starts produces minimum-span
-  results; among spans of equal length, the earliest start wins.
+  Uses semi-local LCS in O(n * m) time and O(m) working memory.
+  Among spans of equal length, the earliest start wins.
   Tracking per match count lets the caller try a denser k-1 match if
   the maximum-match span fails a density gate.
 
@@ -1420,54 +1415,36 @@ def _best_lcs_spans(
     )
     return {}
 
-  # Rolling rows: prev_row[j][k] holds span_start[i-1][j][k],
-  # curr_row[j][k] holds span_start[i][j][k]. k=0 is trivially
-  # achievable: at i, source[i..i) is empty, so s=i gives 0 matches.
-  prev_row = [[-1] * (m + 1) for _ in range(m + 1)]
-  curr_row = [[-1] * (m + 1) for _ in range(m + 1)]
-  for j in range(m + 1):
-    prev_row[j][0] = 0  # i=0 base: k=0 achievable with s=0
-
-  # best_per_k[k] = tightest span seen so far with exactly k matches.
+  # Each column stores the latest source start for which adding that
+  # extraction token increases the LCS by one. For a start s, the LCS
+  # length is therefore the number of column thresholds >= s.
+  columns = [-1] * m
+  starts: list[int] = []  # Nonnegative thresholds in ascending order.
   best_per_k: dict[int, LcsSpan] = {}
 
-  for i in range(1, n + 1):
-    src_tok = source[i - 1]
-    # Initialize column j=0 of curr_row: k=0 achievable with s=i, k>0 not.
-    curr_row[0][0] = i
-    for k in range(1, m + 1):
-      curr_row[0][k] = -1
+  for end in range(n):
+    src_tok = source[end]
+    # Adding a source token increases the LCS iff s > carry. A match
+    # swaps the thresholds (diagonal + 1). Otherwise max(left, above)
+    # puts the smaller threshold in the column and the larger in carry.
+    carry = end
+    for j in range(m):
+      if src_tok == extraction[j] or carry < columns[j]:
+        columns[j], carry = carry, columns[j]
 
-    for j in range(1, m + 1):
-      curr_row[j][0] = i
-      matches_here = src_tok == extraction[j - 1]
-      for k in range(1, m + 1):
-        skip_source = prev_row[j][k]
-        skip_extraction = curr_row[j - 1][k]
-        best = skip_source if skip_source > skip_extraction else skip_extraction
-        if matches_here:
-          if k == 1:
-            match_cand = i - 1
-          else:
-            match_cand = prev_row[j - 1][k - 1]
-          best = max(best, match_cand)
-        curr_row[j][k] = best
+    # The swaps insert end and eject carry, or leave the row unchanged.
+    if carry == end:
+      continue
+    if carry >= 0:
+      starts.remove(carry)
+    starts.append(end)
 
-    end = i - 1
-    for k in range(1, m + 1):
-      s = curr_row[m][k]
-      if s < 0:
-        continue
+    # The kth largest threshold is the latest start for k matches.
+    # Ends increase, so keeping the first equal-length span wins ties.
+    for k, start in enumerate(reversed(starts), 1):
       existing = best_per_k.get(k)
-      if existing is None:
-        best_per_k[k] = LcsSpan(matches=k, start=s, end=end)
-        continue
-      new_len = end - s + 1
-      cur_len = existing.span_len
-      if new_len < cur_len or (new_len == cur_len and s < existing.start):
-        best_per_k[k] = LcsSpan(matches=k, start=s, end=end)
-
-    prev_row, curr_row = curr_row, prev_row
+      if existing is None or end - start < existing.end - existing.start:
+        best_per_k[k] = LcsSpan(matches=k, start=start, end=end)
 
   return best_per_k
 

@@ -301,6 +301,12 @@ class FuzzyAlignmentCasesTest(parameterized.TestCase):
 class LcsBestSpanTest(parameterized.TestCase):
   """Unit tests for the pure LCS DP helper."""
 
+  def test_tightest_span_for_each_match_count(self):
+    self.assertEqual(
+        resolver_lib._best_lcs_spans(list("aabxab"), list("abb")),
+        {1: (1, 0, 0), 2: (2, 1, 2), 3: (3, 1, 5)},
+    )
+
   @parameterized.named_parameters(
       dict(
           testcase_name="repeated_token_min_span",

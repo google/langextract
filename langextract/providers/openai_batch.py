@@ -30,6 +30,7 @@ import time
 from typing import Any
 
 from langextract.core import exceptions
+from langextract.providers import _batch_validation
 
 _DEFAULT_ENDPOINT = '/v1/chat/completions'
 _DEFAULT_COMPLETION_WINDOW = '24h'
@@ -82,11 +83,20 @@ class BatchConfig:
 
   def __post_init__(self):
     validations = [
-        (self.threshold >= 1, 'batch.threshold must be >= 1'),
-        (self.poll_interval > 0, 'batch.poll_interval must be > 0'),
-        (self.timeout > 0, 'batch.timeout must be > 0'),
         (
-            self.max_requests_per_job > 0,
+            _batch_validation.is_valid_batch_int(self.threshold),
+            'batch.threshold must be >= 1',
+        ),
+        (
+            _batch_validation.is_valid_batch_real(self.poll_interval),
+            'batch.poll_interval must be > 0',
+        ),
+        (
+            _batch_validation.is_valid_batch_real(self.timeout),
+            'batch.timeout must be > 0',
+        ),
+        (
+            _batch_validation.is_valid_batch_int(self.max_requests_per_job),
             'batch.max_requests_per_job must be > 0',
         ),
     ]

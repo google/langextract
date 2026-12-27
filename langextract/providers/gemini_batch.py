@@ -45,6 +45,7 @@ from google.cloud import storage
 import pydantic
 
 from langextract.core import exceptions
+from langextract.providers import _batch_validation
 
 _MIME_TYPE_JSON = "application/json"
 _DEFAULT_LOCATION = "us-central1"
@@ -139,10 +140,22 @@ class BatchConfig:
     """Validate numeric knobs early."""
 
     validations = [
-        (self.threshold >= 1, "batch.threshold must be >= 1"),
-        (self.poll_interval > 0, "batch.poll_interval must be > 0"),
-        (self.timeout > 0, "batch.timeout must be > 0"),
-        (self.max_prompts_per_job > 0, "batch.max_prompts_per_job must be > 0"),
+        (
+            _batch_validation.is_valid_batch_int(self.threshold),
+            "batch.threshold must be >= 1",
+        ),
+        (
+            _batch_validation.is_valid_batch_real(self.poll_interval),
+            "batch.poll_interval must be > 0",
+        ),
+        (
+            _batch_validation.is_valid_batch_real(self.timeout),
+            "batch.timeout must be > 0",
+        ),
+        (
+            _batch_validation.is_valid_batch_int(self.max_prompts_per_job),
+            "batch.max_prompts_per_job must be > 0",
+        ),
     ]
     for is_valid, error_msg in validations:
       if not is_valid:
@@ -158,7 +171,10 @@ class BatchConfig:
             "batch.retention_days must be explicitly set when batch is enabled"
             " (use None for permanent)"
         )
-      if self.retention_days is not None and self.retention_days <= 0:
+      if (
+          self.retention_days is not None
+          and not _batch_validation.is_valid_batch_int(self.retention_days)
+      ):
         raise ValueError(
             "batch.retention_days must be > 0 or None (for permanent). "
             "0 (immediate delete) is not allowed."

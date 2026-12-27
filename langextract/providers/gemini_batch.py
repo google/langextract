@@ -31,6 +31,8 @@ import enum
 import hashlib
 import json
 import logging as std_logging
+import math
+import numbers
 import os
 import re
 import tempfile
@@ -138,11 +140,34 @@ class BatchConfig:
   def __post_init__(self):
     """Validate numeric knobs early."""
 
+    def _is_valid_int(value: Any) -> bool:
+      return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+    def _is_valid_real(value: Any) -> bool:
+      return (
+          isinstance(value, numbers.Real)
+          and not isinstance(value, bool)
+          and math.isfinite(value)
+      )
+
     validations = [
-        (self.threshold >= 1, "batch.threshold must be >= 1"),
-        (self.poll_interval > 0, "batch.poll_interval must be > 0"),
-        (self.timeout > 0, "batch.timeout must be > 0"),
-        (self.max_prompts_per_job > 0, "batch.max_prompts_per_job must be > 0"),
+        (
+            _is_valid_int(self.threshold) and self.threshold >= 1,
+            "batch.threshold must be >= 1",
+        ),
+        (
+            _is_valid_real(self.poll_interval) and self.poll_interval > 0,
+            "batch.poll_interval must be > 0",
+        ),
+        (
+            _is_valid_real(self.timeout) and self.timeout > 0,
+            "batch.timeout must be > 0",
+        ),
+        (
+            _is_valid_int(self.max_prompts_per_job)
+            and self.max_prompts_per_job > 0,
+            "batch.max_prompts_per_job must be > 0",
+        ),
     ]
     for is_valid, error_msg in validations:
       if not is_valid:
@@ -158,7 +183,9 @@ class BatchConfig:
             "batch.retention_days must be explicitly set when batch is enabled"
             " (use None for permanent)"
         )
-      if self.retention_days is not None and self.retention_days <= 0:
+      if self.retention_days is not None and (
+          not _is_valid_int(self.retention_days) or self.retention_days <= 0
+      ):
         raise ValueError(
             "batch.retention_days must be > 0 or None (for permanent). "
             "0 (immediate delete) is not allowed."

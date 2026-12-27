@@ -2054,6 +2054,22 @@ class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
     self.assertLen(outputs, 1)
     storage_cls.assert_called_once_with(project="explicit-project")
 
+  def test_batch_config_rejects_bool_and_non_finite_values(self):
+    for field in (
+        "threshold",
+        "poll_interval",
+        "timeout",
+        "max_prompts_per_job",
+    ):
+      with self.assertRaises(ValueError):
+        gb.BatchConfig(**{field: True})
+    for field in ("poll_interval", "timeout"):
+      for bad in (float("inf"), float("-inf"), float("nan")):
+        with self.assertRaises(ValueError):
+          gb.BatchConfig(**{field: bad})
+    with self.assertRaises(ValueError):
+      gb.BatchConfig(enabled=True, enable_caching=False, retention_days=True)
+
 
 if __name__ == "__main__":
   absltest.main()

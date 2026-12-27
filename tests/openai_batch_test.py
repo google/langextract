@@ -943,6 +943,20 @@ class CollectOutputsFromJsonlTest(parameterized.TestCase):
     self.assertDictEqual(outputs, {5: ''})
     self.assertEmpty(errors)
 
+  def test_batch_config_rejects_bool_and_non_finite_values(self):
+    for field in (
+        'threshold',
+        'poll_interval',
+        'timeout',
+        'max_requests_per_job',
+    ):
+      with self.assertRaises(ValueError):
+        openai_batch.BatchConfig(**{field: True})
+    for field in ('poll_interval', 'timeout'):
+      for bad in (float('inf'), float('-inf'), float('nan')):
+        with self.assertRaises(ValueError):
+          openai_batch.BatchConfig(**{field: bad})
+
 
 if __name__ == '__main__':
   absltest.main()

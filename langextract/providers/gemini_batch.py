@@ -31,8 +31,6 @@ import enum
 import hashlib
 import json
 import logging as std_logging
-import math
-import numbers
 import os
 import re
 import tempfile
@@ -47,6 +45,7 @@ from google.cloud import storage
 import pydantic
 
 from langextract.core import exceptions
+from langextract.providers import _batch_validation
 
 _MIME_TYPE_JSON = "application/json"
 _DEFAULT_LOCATION = "us-central1"
@@ -140,32 +139,21 @@ class BatchConfig:
   def __post_init__(self):
     """Validate numeric knobs early."""
 
-    def _is_valid_int(value: Any) -> bool:
-      return isinstance(value, numbers.Integral) and not isinstance(value, bool)
-
-    def _is_valid_real(value: Any) -> bool:
-      return (
-          isinstance(value, numbers.Real)
-          and not isinstance(value, bool)
-          and math.isfinite(value)
-      )
-
     validations = [
         (
-            _is_valid_int(self.threshold) and self.threshold >= 1,
+            _batch_validation.is_valid_batch_int(self.threshold),
             "batch.threshold must be >= 1",
         ),
         (
-            _is_valid_real(self.poll_interval) and self.poll_interval > 0,
+            _batch_validation.is_valid_batch_real(self.poll_interval),
             "batch.poll_interval must be > 0",
         ),
         (
-            _is_valid_real(self.timeout) and self.timeout > 0,
+            _batch_validation.is_valid_batch_real(self.timeout),
             "batch.timeout must be > 0",
         ),
         (
-            _is_valid_int(self.max_prompts_per_job)
-            and self.max_prompts_per_job > 0,
+            _batch_validation.is_valid_batch_int(self.max_prompts_per_job),
             "batch.max_prompts_per_job must be > 0",
         ),
     ]
@@ -183,8 +171,9 @@ class BatchConfig:
             "batch.retention_days must be explicitly set when batch is enabled"
             " (use None for permanent)"
         )
-      if self.retention_days is not None and (
-          not _is_valid_int(self.retention_days) or self.retention_days <= 0
+      if (
+          self.retention_days is not None
+          and not _batch_validation.is_valid_batch_int(self.retention_days)
       ):
         raise ValueError(
             "batch.retention_days must be > 0 or None (for permanent). "

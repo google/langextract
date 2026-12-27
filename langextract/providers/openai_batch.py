@@ -26,12 +26,11 @@ import dataclasses
 import io
 import json
 import logging
-import math
-import numbers
 import time
 from typing import Any
 
 from langextract.core import exceptions
+from langextract.providers import _batch_validation
 
 _DEFAULT_ENDPOINT = '/v1/chat/completions'
 _DEFAULT_COMPLETION_WINDOW = '24h'
@@ -83,32 +82,21 @@ class BatchConfig:
   on_job_create: Callable[[Any], None] | None = None
 
   def __post_init__(self):
-    def _is_valid_int(value: Any) -> bool:
-      return isinstance(value, numbers.Integral) and not isinstance(value, bool)
-
-    def _is_valid_real(value: Any) -> bool:
-      return (
-          isinstance(value, numbers.Real)
-          and not isinstance(value, bool)
-          and math.isfinite(value)
-      )
-
     validations = [
         (
-            _is_valid_int(self.threshold) and self.threshold >= 1,
+            _batch_validation.is_valid_batch_int(self.threshold),
             'batch.threshold must be >= 1',
         ),
         (
-            _is_valid_real(self.poll_interval) and self.poll_interval > 0,
+            _batch_validation.is_valid_batch_real(self.poll_interval),
             'batch.poll_interval must be > 0',
         ),
         (
-            _is_valid_real(self.timeout) and self.timeout > 0,
+            _batch_validation.is_valid_batch_real(self.timeout),
             'batch.timeout must be > 0',
         ),
         (
-            _is_valid_int(self.max_requests_per_job)
-            and self.max_requests_per_job > 0,
+            _batch_validation.is_valid_batch_int(self.max_requests_per_job),
             'batch.max_requests_per_job must be > 0',
         ),
     ]

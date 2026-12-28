@@ -22,6 +22,7 @@ from langextract import factory
 import langextract as lx
 from langextract.core import base_model
 from langextract.core import data
+from langextract.core import types
 from langextract.providers import openai
 
 
@@ -37,7 +38,7 @@ def _mock_language_model(
   return model
 
 
-class ExtractParameterPrecedenceTest(absltest.TestCase):
+class ExtractParameterPrecedenceTest(parameterized.TestCase):
   """Tests ensuring correct precedence among extract() parameters."""
 
   def setUp(self):
@@ -285,6 +286,90 @@ class ExtractParameterPrecedenceTest(absltest.TestCase):
     self.assertEmpty(
         [w for w in caught if "'temperature' is ignored" in str(w.message)]
     )
+
+  @parameterized.product(
+      use_config=(True, False),
+      case=(
+          dict(argument=3, provider_value=None, expected=3),
+          dict(argument=3, provider_value=2, expected=3),
+          dict(argument=None, provider_value=2, expected=2),
+          dict(argument=None, provider_value=None, expected=10),
+      ),
+  )
+  @mock.patch("langextract.annotation.Annotator", autospec=True)
+  def test_max_workers_sets_provider_limit(
+      self, mock_annotator_cls, use_config, case
+  ):
+    """Test that an explicit max_workers wins and is never required."""
+    params = {"api_key": "key"}
+    if case["provider_value"] is not None:
+      params["max_workers"] = case["provider_value"]
+    original_params = dict(params)
+    kwargs = {}
+    if case["argument"] is not None:
+      kwargs["max_workers"] = case["argument"]
+    if use_config:
+      kwargs["config"] = factory.ModelConfig(
+          model_id="gpt-4o-mini", provider_kwargs=params
+      )
+    else:
+      kwargs["model_id"] = "gpt-4o-mini"
+      kwargs["language_model_params"] = params
+
+    lx.extract(
+        text_or_documents="text",
+        prompt_description=self.description,
+        examples=self.examples,
+        **kwargs,
+    )
+
+    model = mock_annotator_cls.call_args.kwargs["language_model"]
+    self.assertEqual(model.max_workers, case["expected"])
+    # The caller's settings must not be mutated.
+    self.assertEqual(params, original_params)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="config",
+          kwargs={"config": factory.ModelConfig(model_id="infer-only")},
+      ),
+      dict(
+          testcase_name="model_id",
+          kwargs={
+              "model_id": "infer-only",
+              "language_model_params": {"max_workers": None},
+          },
+      ),
+  )
+  @mock.patch.object(factory.router, "resolve", autospec=True)
+  def test_max_workers_reaches_provider_that_takes_it_only_in_infer(
+      self, mock_resolve, kwargs
+  ):
+    """Test that max_workers is not forced on a constructor without it."""
+    infer_max_workers = []
+
+    class InferOnlyModel(base_model.BaseLanguageModel):
+
+      def __init__(self, model_id, format_type=None):
+        super().__init__()
+
+      def infer(self, batch_prompts, max_workers=None, **kwargs):
+        infer_max_workers.append(max_workers)
+        for _ in batch_prompts:
+          yield [types.ScoredOutput(score=1.0, output='{"extractions": []}')]
+
+    mock_resolve.return_value = InferOnlyModel
+
+    lx.extract(
+        text_or_documents="text",
+        prompt_description=self.description,
+        examples=self.examples,
+        max_workers=3,
+        show_progress=False,
+        **kwargs,
+    )
+
+    self.assertEqual(infer_max_workers, [3])
 
   @mock.patch("langextract.annotation.Annotator", autospec=True)
   @mock.patch("langextract.extraction.factory.create_model", autospec=True)

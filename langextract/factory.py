@@ -22,6 +22,7 @@ and provider-specific defaults.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import os
 import re
 import sys
@@ -146,6 +147,33 @@ def _kwargs_with_environment_defaults(
   return resolved
 
 
+def _apply_max_workers(
+    kwargs: dict[str, typing.Any],
+    provider_class: type[base_model.BaseLanguageModel],
+    max_workers: int | None,
+) -> None:
+  """Sets an explicit max_workers if the constructor has that parameter.
+
+  Other providers may take max_workers only in infer(), so their constructor
+  arguments are left alone. A bare **kwargs or a wrapped constructor does not
+  show that max_workers is accepted.
+
+  Args:
+    kwargs: Constructor arguments, updated in place.
+    provider_class: The provider class about to be instantiated.
+    max_workers: The explicit value, or None if the caller did not set one.
+  """
+  if max_workers is None:
+    return
+  signature = inspect.signature(provider_class, follow_wrapped=False)
+  parameter = signature.parameters.get("max_workers")
+  if parameter is not None and parameter.kind in (
+      inspect.Parameter.POSITIONAL_OR_KEYWORD,
+      inspect.Parameter.KEYWORD_ONLY,
+  ):
+    kwargs["max_workers"] = max_workers
+
+
 def create_model(
     config: ModelConfig,
     examples: typing.Sequence[typing.Any] | None = None,
@@ -153,6 +181,7 @@ def create_model(
     fence_output: bool | None = None,
     return_fence_output: bool = False,
     output_schema: core_types.JsonSchema | None = None,
+    max_workers: int | None = None,
 ) -> base_model.BaseLanguageModel | tuple[base_model.BaseLanguageModel, bool]:
   """Create a language model instance from configuration.
 
@@ -166,6 +195,8 @@ def create_model(
       output. When provided, it is used verbatim and example-derived schema
       generation is skipped, regardless of use_schema_constraints. Cannot be
       combined with fence_output=True.
+    max_workers: Optional parallel worker limit. Overrides provider_kwargs when
+      the provider's constructor has a max_workers parameter.
 
   Returns:
     An instantiated language model provider.
@@ -191,6 +222,7 @@ def create_model(
         use_schema_constraints=use_schema_constraints,
         fence_output=fence_output,
         output_schema=output_schema,
+        max_workers=max_workers,
     )
     if return_fence_output:
       return model, model.requires_fence_output
@@ -208,6 +240,8 @@ def create_model(
 
   if model_id:
     kwargs["model_id"] = model_id
+
+  _apply_max_workers(kwargs, provider_class, max_workers)
 
   try:
     model = provider_class(**kwargs)
@@ -298,6 +332,7 @@ def _create_model_with_schema(
     use_schema_constraints: bool = True,
     fence_output: bool | None = None,
     output_schema: core_types.JsonSchema | None = None,
+    max_workers: int | None = None,
 ) -> base_model.BaseLanguageModel:
   """Internal helper to create a model with optional schema constraints.
 
@@ -313,6 +348,7 @@ def _create_model_with_schema(
       will be computed based on schema's requires_raw_output.
     output_schema: Optional user-provided JSON schema for the raw LangExtract
       output. When provided, it replaces example-derived schema generation.
+    max_workers: Optional parallel worker limit, as in create_model().
 
   Returns:
     A model instance with fence_output configured appropriately.
@@ -371,6 +407,8 @@ def _create_model_with_schema(
 
   if model_id:
     kwargs["model_id"] = model_id
+
+  _apply_max_workers(kwargs, provider_class, max_workers)
 
   try:
     model = provider_class(**kwargs)

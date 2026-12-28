@@ -16,6 +16,8 @@ import json
 import pathlib
 import tempfile
 from typing import Any
+from unittest import mock
+import uuid
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -354,6 +356,29 @@ class IsUrlTest(absltest.TestCase):
     self.assertFalse(io.is_url("example.com"))
     self.assertFalse(io.is_url("www.example.com"))
     self.assertFalse(io.is_url("ftp://example.com"))
+
+
+class GeneratedDocumentIdTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ("document", data.Document),
+      ("annotated_document", data.AnnotatedDocument),
+  )
+  def test_ids_differ_when_uuids_share_a_prefix(self, document_cls):
+    uuids = [
+        uuid.UUID("e40ce561-0000-4000-8000-000000000001"),
+        uuid.UUID("e40ce561-0000-4000-8000-000000000002"),
+    ]
+    first = document_cls(text="Alice met Bob.")
+    second = document_cls(text="Carol met Dan.")
+
+    with mock.patch.object(uuid, "uuid4", autospec=True, side_effect=uuids):
+      first_id = first.document_id
+      second_id = second.document_id
+
+    self.assertStartsWith(first_id, "doc_")
+    self.assertNotEqual(first_id, second_id)
+    self.assertEqual(first.document_id, first_id)
 
 
 class DocumentWithAdditionalContextTest(absltest.TestCase):

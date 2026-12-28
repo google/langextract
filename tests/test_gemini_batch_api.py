@@ -20,12 +20,14 @@ import io
 import json
 import logging
 import os
+import time
 from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from google import genai
 from google.api_core import exceptions
+from google.genai import errors as genai_errors
 
 from langextract.core import exceptions as core_exceptions
 from langextract.providers import gemini
@@ -568,6 +570,85 @@ class TestGeminiBatchAPI(absltest.TestCase):
 
     with self.assertRaisesRegex(Exception, "Batch item error"):
       list(model.infer(["test"]))
+
+
+class BatchPollTransientErrorTest(parameterized.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    client = self.enter_context(
+        mock.patch.object(genai, "Client", autospec=True)
+    ).return_value
+    client.vertexai = True
+    self.batches = client.batches
+    self.mock_submit = self.enter_context(
+        mock.patch.object(gb, "_submit_file", autospec=True)
+    )
+    self.mock_submit.return_value = genai.types.BatchJob(name="batches/123")
+    self.enter_context(
+        mock.patch.object(gb, "_extract_from_file", autospec=True)
+    ).return_value = ["{}"]
+    mock_sleep = self.enter_context(
+        mock.patch.object(time, "sleep", autospec=True)
+    )
+    self.enter_context(
+        mock.patch.object(
+            time, "time", lambda: sum(c.args[0] for c in mock_sleep.mock_calls)
+        )
+    )
+
+  def _infer(self, status_checks, **model_kwargs):
+    self.batches.get.side_effect = status_checks
+    model = gemini.GeminiLanguageModel(
+        vertexai=True,
+        project="p",
+        location="l",
+        batch={
+            "enabled": True,
+            "threshold": 1,
+            "timeout": 100,
+            "enable_caching": False,
+            "retention_days": None,
+        },
+        **model_kwargs,
+    )
+    return list(model.infer(["prompt"]))
+
+  @parameterized.named_parameters(
+      ("unavailable", genai_errors.ServerError(503, {})),
+      ("rate_limited", genai_errors.ClientError(429, {})),
+      ("connection_reset", ConnectionError("reset")),
+  )
+  def test_transient_error_keeps_polling_the_same_job(self, error):
+    outputs = self._infer([
+        error,
+        genai.types.BatchJob(state="JOB_STATE_RUNNING"),
+        error,
+        genai.types.BatchJob(state="JOB_STATE_SUCCEEDED"),
+    ])
+
+    self.assertEqual(outputs[0][0].output, "{}")
+    self.mock_submit.assert_called_once()
+
+  @parameterized.named_parameters(
+      ("permanent", genai_errors.ClientError(403, {}), 3),
+      ("retryable_text_only", ValueError("projects/503/batches/1"), 3),
+      ("retries_disabled", genai_errors.ServerError(503, {}), 0),
+  )
+  def test_other_errors_raise_at_once(self, error, max_retries):
+    with self.assertRaises(core_exceptions.InferenceRuntimeError) as ctx:
+      self._infer([error] * 5, max_retries=max_retries)
+
+    self.assertIs(ctx.exception.original, error)
+    self.batches.get.assert_called_once()
+
+  def test_lasting_outage_stops_at_the_job_timeout(self):
+    with self.assertRaisesRegex(
+        core_exceptions.InferenceRuntimeError, "timed out after 100s"
+    ):
+      self._infer([genai_errors.ServerError(503, {})] * 20)
+
+    self.batches.cancel.assert_called_once_with(name="batches/123")
 
 
 class BatchParseItemTest(parameterized.TestCase):

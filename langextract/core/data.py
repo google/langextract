@@ -162,7 +162,7 @@ class Document:
   def document_id(self) -> str:
     """Returns the document ID, generating a unique one if not set."""
     if self._document_id is None:
-      self._document_id = f"doc_{uuid.uuid4().hex[:8]}"
+      self._document_id = f"doc_{uuid.uuid4().hex}"
     return self._document_id
 
   @document_id.setter
@@ -239,7 +239,7 @@ class AnnotatedDocument:
   def document_id(self) -> str:
     """Returns the document ID, generating a unique one if not set."""
     if self._document_id is None:
-      self._document_id = f"doc_{uuid.uuid4().hex[:8]}"
+      self._document_id = f"doc_{uuid.uuid4().hex}"
     return self._document_id
 
   @document_id.setter

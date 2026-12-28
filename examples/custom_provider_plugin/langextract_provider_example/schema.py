@@ -62,7 +62,7 @@ class CustomProviderSchema(core_schema.BaseSchema):
 
     Args:
       examples_data: Example extractions to learn from.
-      attribute_suffix: Suffix for attribute fields (unused in this example).
+      attribute_suffix: Suffix for attribute fields.
 
     Returns:
       A configured CustomProviderSchema instance.
@@ -72,52 +72,37 @@ class CustomProviderSchema(core_schema.BaseSchema):
       "severity", the schema will constrain the model to only output those
       specific classes and attributes.
     """
-    extraction_classes = set()
-    attribute_keys = set()
-
+    # LangExtract's resolver reads {"<class>": text, "<class>_attributes": {}}.
+    item_properties: dict[str, Any] = {}
     for example in examples_data:
       for extraction in example.extractions:
-        extraction_classes.add(extraction.extraction_class)
+        item_properties[extraction.extraction_class] = {"type": "string"}
         if extraction.attributes:
-          attribute_keys.update(extraction.attributes.keys())
+          attributes_schema = item_properties.setdefault(
+              f"{extraction.extraction_class}{attribute_suffix}",
+              {"type": "object", "properties": {}},
+          )
+          for key, value in extraction.attributes.items():
+            if isinstance(value, list):
+              attributes_schema["properties"][key] = {
+                  "type": "array",
+                  "items": {"type": "string"},
+              }
+            else:
+              attributes_schema["properties"].setdefault(
+                  key, {"type": "string"}
+              )
 
     schema_dict = {
         "type": "object",
         "properties": {
             "extractions": {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "extraction_class": {
-                            "type": "string",
-                            "enum": (
-                                list(extraction_classes)
-                                if extraction_classes
-                                else None
-                            ),
-                        },
-                        "extraction_text": {"type": "string"},
-                        "attributes": {
-                            "type": "object",
-                            "properties": {
-                                key: {"type": "string"}
-                                for key in attribute_keys
-                            },
-                        },
-                    },
-                    "required": ["extraction_class", "extraction_text"],
-                },
+                "items": {"type": "object", "properties": item_properties},
             },
         },
         "required": ["extractions"],
     }
-
-    # Remove enum if no classes found
-    if not extraction_classes:
-      del schema_dict["properties"]["extractions"]["items"]["properties"][
-          "extraction_class"
-      ]["enum"]
 
     return cls(schema_dict, raw_output=True)
 

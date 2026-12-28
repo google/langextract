@@ -350,11 +350,14 @@ outputs; provide a LangExtract output-envelope JSON schema, preferably with the
 
 For large, non-latency-sensitive OpenAI workloads, enable the OpenAI Batch API
 with `language_model_params`. Batch mode is opt-in and falls back to realtime
-calls when the prompt count is below the configured threshold.
+calls when the prompt count is below the configured threshold. Each call sends
+at most `batch_length` prompts (default 10), so set `batch_length` to at least
+the threshold.
 
 ```python
 result = lx.extract(
     text_or_documents=documents,
+    batch_length=1000,
     prompt_description=prompt,
     examples=examples,
     model_id="gpt-4o-mini",

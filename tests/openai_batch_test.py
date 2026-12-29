@@ -943,7 +943,6 @@ class CollectOutputsFromJsonlTest(parameterized.TestCase):
     self.assertDictEqual(outputs, {5: ''})
     self.assertEmpty(errors)
 
-
   def test_unicode_line_separators_in_jsonl_are_preserved(self):
     line = json.dumps(
         {

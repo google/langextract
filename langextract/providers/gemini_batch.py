@@ -855,6 +855,7 @@ def _extract_from_file(
     cfg: BatchConfig,
     expected_count: int,
     project: str | None = None,
+    outputs_by_idx: dict[int, str] | None = None,
 ) -> list[str]:
   """Extract text outputs from file-based batch results, preserving order.
 
@@ -867,6 +868,8 @@ def _extract_from_file(
     expected_count: Number of prompts submitted (for order preservation).
     project: Optional GCP project ID for GCS result downloads. Falls back to
         client or GOOGLE_CLOUD_PROJECT if omitted.
+    outputs_by_idx: Optional dict filled with usable results by prompt index,
+        so the caller keeps them when this function raises.
 
   Returns:
     List of text outputs corresponding 1:1 to input prompts. Missing results
@@ -878,7 +881,9 @@ def _extract_from_file(
   if not _is_vertexai_client(client):
     raise ValueError("Batch API is only supported with Vertex AI.")
 
-  outputs_by_idx: dict[int, str] = {}
+  if outputs_by_idx is None:
+    outputs_by_idx = {}
+  first_error: exceptions.InferenceRuntimeError | None = None
 
   if not job.dest:
     raise exceptions.InferenceRuntimeError("Vertex AI batch job missing dest")
@@ -922,8 +927,22 @@ def _extract_from_file(
       for line in f:
         if not line.strip():
           continue
-        _parse_batch_line(line, outputs_by_idx, cfg)
+        # Seed with the last index so the positional fallback still works.
+        last = max(outputs_by_idx, default=None)
+        parsed = {} if last is None else {last: outputs_by_idx[last]}
+        try:
+          _parse_batch_line(line, parsed, cfg)
+        except exceptions.InferenceRuntimeError as e:
+          first_error = first_error or e
+          continue
+        # A line without an index key is placed by position, which is not
+        # reliable once an earlier line has been skipped, so drop it.
+        if first_error and _KEY_IDX not in str(json.loads(line).get("key", "")):
+          continue
+        outputs_by_idx.update(parsed)
 
+  if first_error:
+    raise first_error
   logging.info("Batch API: Parsed %d results", len(outputs_by_idx))
   return [outputs_by_idx.get(i, "") for i in range(expected_count)]
 
@@ -1051,6 +1070,26 @@ def infer_batch(
       len(prompts_to_process),
   )
 
+  def _cache_results(results: dict[int, str]) -> None:
+    """Write one job's results to the cache, if caching is enabled."""
+    if not cache or not results:
+      return
+    cache.set_multi([
+        (
+            {
+                "model_id": model_id,
+                "prompt": prompts[idx],
+                "system_instruction": system_instruction,
+                "gen_config": gen_config,
+                "safety_settings": safety_settings,
+                "tools": tools,
+                "schema": schema_config,
+            },
+            text,
+        )
+        for idx, text in results.items()
+    ])
+
   def _process_batch(
       batch_items: Sequence[tuple[int, str]], display: str
   ) -> dict[int, str]:
@@ -1087,15 +1126,30 @@ def infer_batch(
         logging.warning("Batch job creation callback failed: %s", e)
     job = _poll_completion(client, job, cfg)
     logging.info("Batch job completed successfully.")
-    results = _extract_from_file(
-        client, job, cfg, expected_count=len(batch_prompts), project=project
-    )
+    parsed: dict[int, str] = {}
+    try:
+      results = _extract_from_file(
+          client,
+          job,
+          cfg,
+          expected_count=len(batch_prompts),
+          project=project,
+          outputs_by_idx=parsed,
+      )
+    except Exception:
+      _cache_results({
+          batch_items[i][0]: text
+          for i, text in parsed.items()
+          if 0 <= i < len(batch_items)
+      })
+      raise
 
     # Map results back to original indices
     mapped_results = {}
     for (orig_idx, _), result in zip(batch_items, results):
       mapped_results[orig_idx] = result
 
+    _cache_results(mapped_results)
     return mapped_results
 
   new_results: dict[int, str] = {}
@@ -1115,23 +1169,6 @@ def infer_batch(
       new_results.update(chunk_results)
   else:
     new_results = _process_batch(prompts_to_process, display_base)
-
-  if cache:
-    upload_list = []
-    for idx, text in new_results.items():
-      prompt = prompts[idx]
-      key_data = {
-          "model_id": model_id,
-          "prompt": prompt,
-          "system_instruction": system_instruction,
-          "gen_config": gen_config,
-          "safety_settings": safety_settings,
-          "tools": tools,
-          "schema": schema_config,
-      }
-      upload_list.append((key_data, text))
-
-    cache.set_multi(upload_list)
 
   final_outputs = []
   for i in range(len(prompts)):

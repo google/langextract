@@ -2055,5 +2055,119 @@ class BatchProjectAndUnsetConfigTest(parameterized.TestCase):
     storage_cls.assert_called_once_with(project="explicit-project")
 
 
+class BatchPartialFailureCachingTest(parameterized.TestCase):
+  """Finished results stay cached when a later item or job fails."""
+
+  @parameterized.named_parameters(
+      dict(testcase_name="failed_item", fail_job=False),
+      dict(testcase_name="failed_job", fail_job=True),
+  )
+  def test_usable_results_are_cached_before_raising(self, fail_job):
+    client = mock.create_autospec(genai.Client, instance=True)
+    client.vertexai = True
+    good = {0: "a", 1: "b"}
+    error = core_exceptions.InferenceRuntimeError("boom")
+
+    def extract(*_, outputs_by_idx, **__):
+      if fail_job:
+        if cache.set_multi.called:
+          raise error
+        return ["a", "b"]
+      outputs_by_idx.update(good)
+      raise error
+
+    with mock.patch.object(gb, "GCSBatchCache", autospec=True) as cache_cls:
+      cache = cache_cls.return_value
+      cache.get_multi.return_value = {}
+      with mock.patch.multiple(
+          gb,
+          _submit_file=mock.DEFAULT,
+          _poll_completion=mock.DEFAULT,
+          _extract_from_file=mock.Mock(side_effect=extract),
+      ):
+        with self.assertRaises(core_exceptions.InferenceRuntimeError):
+          gb.infer_batch(
+              client,
+              "model",
+              ["p0", "p1", "p2", "p3"],
+              None,
+              {},
+              gb.BatchConfig(
+                  enabled=True,
+                  enable_caching=True,
+                  retention_days=None,
+                  max_prompts_per_job=2 if fail_job else 4,
+              ),
+              project="project",
+              location="us-central1",
+          )
+
+    cache.set_multi.assert_called_once()
+    saved = cache.set_multi.call_args.args[0]
+    self.assertEqual(
+        [(key["prompt"], text) for key, text in saved],
+        [("p0", "a"), ("p1", "b")],
+    )
+
+  def test_rerun_submits_only_uncached_prompts(self):
+    client = mock.create_autospec(genai.Client, instance=True)
+    client.vertexai = True
+    prompts = ["p0", "p1", "p2", "p3"]
+    saved = {}
+    submitted = []
+
+    def get_multi(keys):
+      return {
+          i: saved[key["prompt"]]
+          for i, key in enumerate(keys)
+          if key["prompt"] in saved
+      }
+
+    def set_multi(items):
+      saved.update({key["prompt"]: text for key, text in items})
+
+    def build_request(prompt, *_, **__):
+      submitted.append(prompt)
+      return {}
+
+    def extract(*_, outputs_by_idx, **__):
+      if not saved:
+        outputs_by_idx.update({0: "a", 1: "b"})
+        raise core_exceptions.InferenceRuntimeError("boom")
+      return ["c", "d"]
+
+    def infer():
+      return gb.infer_batch(
+          client,
+          "model",
+          prompts,
+          None,
+          {},
+          gb.BatchConfig(
+              enabled=True, enable_caching=True, retention_days=None
+          ),
+          project="project",
+          location="us-central1",
+      )
+
+    with mock.patch.object(gb, "GCSBatchCache", autospec=True) as cache_cls:
+      cache_cls.return_value.get_multi.side_effect = get_multi
+      cache_cls.return_value.set_multi.side_effect = set_multi
+      with mock.patch.multiple(
+          gb,
+          _build_request=mock.Mock(side_effect=build_request),
+          _submit_file=mock.DEFAULT,
+          _poll_completion=mock.DEFAULT,
+          _extract_from_file=mock.Mock(side_effect=extract),
+      ):
+        with self.assertRaises(core_exceptions.InferenceRuntimeError):
+          infer()
+        submitted.clear()
+        outputs = infer()
+
+    self.assertEqual(submitted, ["p2", "p3"])
+    self.assertEqual(outputs, ["a", "b", "c", "d"])
+
+
 if __name__ == "__main__":
   absltest.main()

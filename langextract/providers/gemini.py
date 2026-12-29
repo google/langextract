@@ -279,7 +279,9 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
       fence_output: Whether to wrap output in markdown fences (ignored,
         Gemini handles this based on schema).
       max_retries: Maximum number of retry attempts for transient errors
-        (503, 429, network errors). Set to 0 to disable retries.
+        (503, 429, network errors). Set to 0 to disable retries. Unless it is
+        0, batch jobs keep being checked through these errors until
+        `batch.timeout`.
       retry_delay: Initial delay in seconds before first retry.
         Subsequent delays increase exponentially.
       max_retry_delay: Maximum delay in seconds between retries.
@@ -394,8 +396,8 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
           'Set format_type=JSON or use_schema_constraints=False.'
       )
 
-  def _is_retryable_error(self, error: Exception) -> bool:
-    """Return True if `error` is a transient failure worth retrying."""
+  def _is_retryable_type(self, error: Exception) -> bool | None:
+    """Return whether the type of `error` is transient, or None if unknown."""
     try:
       from google.genai import errors as genai_errors  # pylint: disable=import-outside-toplevel
 
@@ -428,7 +430,14 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
     if isinstance(error, (ConnectionError, TimeoutError)):
       return True
 
-    return bool(_RETRYABLE_MESSAGE_RE.search(str(error)))
+    return None
+
+  def _is_retryable_error(self, error: Exception) -> bool:
+    """Return True if `error` is a transient failure worth retrying."""
+    by_type = self._is_retryable_type(error)
+    if by_type is None:
+      return bool(_RETRYABLE_MESSAGE_RE.search(str(error)))
+    return by_type
 
   def _process_single_prompt(
       self, prompt: str, config: dict
@@ -579,6 +588,11 @@ class GeminiLanguageModel(base_model.BaseLanguageModel):  # pylint: disable=too-
               tools=tools,
               project=self.project,
               location=self.location,
+              # Not matched by message: digits in a job name can look like a
+              # retryable status code.
+              is_transient_error=(
+                  self._is_retryable_type if self.max_retries else None
+              ),
           )
         except exceptions.InferenceRuntimeError:
           raise

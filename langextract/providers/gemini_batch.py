@@ -702,7 +702,10 @@ def _no_text_block_diagnostic(resp: Any) -> str | None:
 
 
 def _poll_completion(
-    client: genai.Client, job: genai.types.BatchJob, cfg: BatchConfig
+    client: genai.Client,
+    job: genai.types.BatchJob,
+    cfg: BatchConfig,
+    is_transient_error: Callable[[Exception], bool | None] | None = None,
 ) -> genai.types.BatchJob:
   """Poll batch job until completion or timeout.
 
@@ -710,6 +713,8 @@ def _poll_completion(
     client: google.genai.Client instance for polling job status.
     job: Batch job object returned from client.batches.create().
     cfg: Batch configuration including timeout and poll_interval.
+    is_transient_error: Returns whether to keep polling after a failed status
+      check. If None, every failed check raises.
 
   Returns:
     Completed batch job object.
@@ -722,7 +727,14 @@ def _poll_completion(
   name = job.name
 
   while True:
-    job = client.batches.get(name=name)
+    try:
+      job = client.batches.get(name=name)
+    except Exception as e:
+      if is_transient_error is None or not is_transient_error(e):
+        raise
+      # The job is still running remotely, so check it again after the usual
+      # interval instead of losing its results.
+      logging.warning("Failed to check status of batch job %s: %s", name, e)
     state = job.state
 
     if state in _TERMINAL_OK:
@@ -745,7 +757,7 @@ def _poll_completion(
       )
 
     time.sleep(cfg.poll_interval)
-    logging.info("Batch job is running... (State: %s)", state.name)
+    logging.info("Batch job is running... (State: %s)", state and state.name)
 
 
 def _item_failure(obj: dict[str, Any], resp: Any, text: str) -> str | None:
@@ -940,6 +952,7 @@ def infer_batch(
     project: str | None = None,
     location: str | None = None,
     tools: Sequence[Any] | None = None,
+    is_transient_error: Callable[[Exception], bool | None] | None = None,
 ) -> list[str]:
   """Execute batch inference on multiple prompts using the Vertex AI Batch API.
 
@@ -964,6 +977,7 @@ def infer_batch(
     project: Google Cloud project ID (optional, overrides client/env).
     location: Vertex AI location (optional, overrides client/env).
     tools: Optional tools sequence (e.g., google_search).
+    is_transient_error: Optional check for job status errors to poll through.
 
   Returns:
     List of text outputs corresponding 1:1 to input prompts. Missing results
@@ -1085,7 +1099,7 @@ def infer_batch(
         cfg.on_job_create(job)
       except Exception as e:
         logging.warning("Batch job creation callback failed: %s", e)
-    job = _poll_completion(client, job, cfg)
+    job = _poll_completion(client, job, cfg, is_transient_error)
     logging.info("Batch job completed successfully.")
     results = _extract_from_file(
         client, job, cfg, expected_count=len(batch_prompts), project=project

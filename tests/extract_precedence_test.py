@@ -288,7 +288,9 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
     )
 
   @parameterized.product(
+      model_id=("gemini-3.5-flash", "gpt-4o-mini"),
       use_config=(True, False),
+      use_schema_constraints=(True, False),
       case=(
           dict(argument=3, provider_value=None, expected=3),
           dict(argument=3, provider_value=2, expected=3),
@@ -296,11 +298,19 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
           dict(argument=None, provider_value=None, expected=10),
       ),
   )
+  @mock.patch("google.genai.Client", autospec=True)
   @mock.patch("langextract.annotation.Annotator", autospec=True)
   def test_max_workers_sets_provider_limit(
-      self, mock_annotator_cls, use_config, case
+      self,
+      mock_annotator_cls,
+      mock_genai_client,
+      model_id,
+      use_config,
+      use_schema_constraints,
+      case,
   ):
     """Test that an explicit max_workers wins and is never required."""
+    del mock_genai_client  # Only keeps the Gemini provider offline.
     params = {"api_key": "key"}
     if case["provider_value"] is not None:
       params["max_workers"] = case["provider_value"]
@@ -310,16 +320,17 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
       kwargs["max_workers"] = case["argument"]
     if use_config:
       kwargs["config"] = factory.ModelConfig(
-          model_id="gpt-4o-mini", provider_kwargs=params
+          model_id=model_id, provider_kwargs=params
       )
     else:
-      kwargs["model_id"] = "gpt-4o-mini"
+      kwargs["model_id"] = model_id
       kwargs["language_model_params"] = params
 
     lx.extract(
         text_or_documents="text",
         prompt_description=self.description,
         examples=self.examples,
+        use_schema_constraints=use_schema_constraints,
         **kwargs,
     )
 

@@ -629,6 +629,10 @@ class BatchPollTransientErrorTest(parameterized.TestCase):
 
     self.assertEqual(outputs[0][0].output, "{}")
     self.mock_submit.assert_called_once()
+    self.assertEqual(
+        self.batches.get.call_args_list,
+        [mock.call(name="batches/123")] * 4,
+    )
 
   @parameterized.named_parameters(
       ("permanent", genai_errors.ClientError(403, {}), 3),

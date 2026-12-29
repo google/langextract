@@ -132,7 +132,7 @@ class PluginSmokeTest(absltest.TestCase):
     example_schema = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example_schema)
 
-    schema = example_schema.CustomProviderSchema.from_examples([
+    examples = [
         data.ExampleData(
             text="aspirin for pain",
             extractions=[
@@ -143,8 +143,18 @@ class PluginSmokeTest(absltest.TestCase):
                 ),
                 data.Extraction("symptom", "pain"),
             ],
-        )
-    ]).schema_dict
+        ),
+        data.ExampleData(
+            text="ibuprofen",
+            extractions=[
+                data.Extraction(
+                    "drug", "ibuprofen", attributes={"brands": "Advil"}
+                ),
+            ],
+        ),
+    ]
+    from_examples = example_schema.CustomProviderSchema.from_examples
+    schema = from_examples(examples).schema_dict
 
     output_schema.validate_output_schema(schema)
     self.assertEqual(
@@ -160,6 +170,12 @@ class PluginSmokeTest(absltest.TestCase):
             },
             "symptom": {"type": "string"},
         },
+    )
+    self.assertIn(
+        "drug_meta",
+        from_examples(examples, attribute_suffix="_meta").schema_dict[
+            "properties"
+        ]["extractions"]["items"]["properties"],
     )
 
   def test_plugin_disabled_by_env_var(self):

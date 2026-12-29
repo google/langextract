@@ -293,7 +293,7 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
       use_schema_constraints=(True, False),
       case=(
           dict(argument=3, provider_value=None, expected=3),
-          dict(argument=3, provider_value=2, expected=3),
+          dict(argument=10, provider_value=2, expected=10),
           dict(argument=None, provider_value=2, expected=2),
           dict(argument=None, provider_value=None, expected=10),
       ),
@@ -343,6 +343,7 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
       dict(
           testcase_name="config",
           kwargs={"config": factory.ModelConfig(model_id="infer-only")},
+          max_workers=3,
       ),
       dict(
           testcase_name="model_id",
@@ -350,11 +351,22 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
               "model_id": "infer-only",
               "language_model_params": {"max_workers": None},
           },
+          max_workers=3,
+      ),
+      dict(
+          testcase_name="config_none",
+          kwargs={"config": factory.ModelConfig(model_id="infer-only")},
+          max_workers=None,
+      ),
+      dict(
+          testcase_name="model_id_none",
+          kwargs={"model_id": "infer-only"},
+          max_workers=None,
       ),
   )
   @mock.patch.object(factory.router, "resolve", autospec=True)
   def test_max_workers_reaches_provider_that_takes_it_only_in_infer(
-      self, mock_resolve, kwargs
+      self, mock_resolve, kwargs, max_workers
   ):
     """Test that max_workers is not forced on a constructor without it."""
     infer_max_workers = []
@@ -375,12 +387,12 @@ class ExtractParameterPrecedenceTest(parameterized.TestCase):
         text_or_documents="text",
         prompt_description=self.description,
         examples=self.examples,
-        max_workers=3,
+        max_workers=max_workers,
         show_progress=False,
         **kwargs,
     )
 
-    self.assertEqual(infer_max_workers, [3])
+    self.assertEqual(infer_max_workers, [max_workers])
 
   @mock.patch("langextract.annotation.Annotator", autospec=True)
   @mock.patch("langextract.extraction.factory.create_model", autospec=True)

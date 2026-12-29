@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import dataclasses
+import enum
 import typing
 import warnings
 
@@ -35,6 +36,17 @@ from langextract.core import output_schema as output_schema_lib
 from langextract.core import tokenizer as tokenizer_lib
 from langextract.core import types as core_types
 
+
+class _Unset(enum.Enum):
+  """Sentinel distinguishing an omitted extract() argument from None."""
+
+  UNSET = enum.auto()
+
+  def __repr__(self) -> str:
+    return "_UNSET"
+
+
+_UNSET = _Unset.UNSET
 _DEFAULT_MAX_WORKERS = 10
 
 
@@ -57,7 +69,7 @@ def extract(
     fence_output: bool | None = None,
     use_schema_constraints: bool = True,
     batch_length: int = 10,
-    max_workers: int | None = None,
+    max_workers: int = _UNSET,  # type: ignore
     additional_context: str | None = None,
     resolver_params: dict | None = None,
     language_model_params: dict | None = None,
@@ -137,8 +149,8 @@ def extract(
         Defaults to 10.
       max_workers: Maximum parallel workers for concurrent processing. Effective
         parallelization is limited by min(batch_length, max_workers). Supported
-        by Gemini and OpenAI models. When None (default), the value in `config`
-        or `language_model_params` is used if set, else 10. A pre-built `model`
+        by Gemini and OpenAI models. When omitted, the value in `config` or
+        `language_model_params` is used if set, else 10. A pre-built `model`
         keeps its own limit.
       additional_context: Additional context to be added to the prompt during
         inference.
@@ -257,11 +269,11 @@ def extract(
   if format_type is None:
     format_type = data.FormatType.JSON
 
-  explicit_max_workers = max_workers
-  if max_workers is None:
+  explicit_max_workers = None if max_workers is _UNSET else max_workers
+  if max_workers is _UNSET:
     max_workers = _DEFAULT_MAX_WORKERS
 
-  if batch_length < max_workers:
+  if max_workers is not None and batch_length < max_workers:
     warnings.warn(
         f"batch_length ({batch_length}) < max_workers ({max_workers}). "
         f"Only {batch_length} workers will be used. "

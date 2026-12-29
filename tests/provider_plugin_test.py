@@ -19,6 +19,7 @@ few public methods. The too-few-public-methods warnings are expected.
 """
 
 from importlib import metadata
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -34,6 +35,8 @@ import pytest
 
 import langextract as lx
 from langextract.core import base_model
+from langextract.core import data
+from langextract.core import output_schema
 from langextract.core import types
 
 
@@ -117,6 +120,63 @@ class PluginSmokeTest(absltest.TestCase):
 
     out = model.infer(["hi"])[0][0].output
     self.assertEqual(out, "ok", "Provider should return expected output")
+
+  def test_example_plugin_schema_uses_keys_the_resolver_reads(self):
+    """The bundled example must ask for the format used in the prompt."""
+    path = (
+        Path(__file__).resolve().parent.parent
+        / "examples/custom_provider_plugin/langextract_provider_example"
+        / "schema.py"
+    )
+    spec = importlib.util.spec_from_file_location("example_schema", path)
+    example_schema = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example_schema)
+
+    examples = [
+        data.ExampleData(
+            text="aspirin for pain",
+            extractions=[
+                data.Extraction(
+                    "drug",
+                    "aspirin",
+                    attributes={"use": "pain", "brands": ["Bayer"]},
+                ),
+                data.Extraction("symptom", "pain"),
+            ],
+        ),
+        data.ExampleData(
+            text="ibuprofen",
+            extractions=[
+                data.Extraction(
+                    "drug", "ibuprofen", attributes={"brands": "Advil"}
+                ),
+            ],
+        ),
+    ]
+    from_examples = example_schema.CustomProviderSchema.from_examples
+    schema = from_examples(examples).schema_dict
+
+    output_schema.validate_output_schema(schema)
+    self.assertEqual(
+        schema["properties"]["extractions"]["items"]["properties"],
+        {
+            "drug": {"type": "string"},
+            "drug_attributes": {
+                "type": "object",
+                "properties": {
+                    "use": {"type": "string"},
+                    "brands": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+            "symptom": {"type": "string"},
+        },
+    )
+    self.assertIn(
+        "drug_meta",
+        from_examples(examples, attribute_suffix="_meta").schema_dict[
+            "properties"
+        ]["extractions"]["items"]["properties"],
+    )
 
   def test_plugin_disabled_by_env_var(self):
     """Test that LANGEXTRACT_DISABLE_PLUGINS=1 prevents plugin loading."""

@@ -944,5 +944,31 @@ class CollectOutputsFromJsonlTest(parameterized.TestCase):
     self.assertEmpty(errors)
 
 
+  def test_unicode_line_separators_in_jsonl_are_preserved(self):
+    line = json.dumps(
+        {
+            'custom_id': 'idx-000006',
+            'response': {
+                'status_code': 200,
+                'body': {
+                    'choices': [{
+                        'finish_reason': 'stop',
+                        'message': {'content': 'hello\u2028world\u2029next'},
+                    }]
+                },
+            },
+            'error': None,
+        },
+        ensure_ascii=False,
+    )
+    outputs: dict[int, str] = {}
+    errors: list[str] = []
+
+    openai_batch._collect_outputs_from_jsonl(line, outputs, errors)
+
+    self.assertDictEqual(outputs, {6: 'hello\u2028world\u2029next'})
+    self.assertEmpty(errors)
+
+
 if __name__ == '__main__':
   absltest.main()

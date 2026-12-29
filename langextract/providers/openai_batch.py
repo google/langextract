@@ -326,7 +326,7 @@ def _collect_outputs_from_jsonl(
     outputs_by_idx: dict[int, str],
     errors: list[str],
 ) -> None:
-  for raw_line in text.splitlines():
+  for raw_line in text.split('\n'):
     line = raw_line.strip()
     if not line:
       continue

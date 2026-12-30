@@ -20,6 +20,8 @@ for router. The no-name-in-module warning for providers.registry is expected.
 # pylint: disable=no-name-in-module
 
 import os
+import sys
+import types as py_types
 from unittest import mock
 
 from absl.testing import absltest
@@ -36,6 +38,7 @@ from langextract.core import base_model
 from langextract.core import data
 from langextract.core import types
 from langextract.providers import ollama
+from langextract.providers import openai
 from langextract.providers import router
 
 
@@ -635,6 +638,257 @@ class FactoryTest(absltest.TestCase):  # pylint: disable=too-many-public-methods
     # This exercises _create_model_with_schema via the fence_output kwarg.
     model = factory.create_model(config, fence_output=False)
     self.assertIsInstance(model, ollama.OllamaLanguageModel)
+
+
+class OllamaEnvironmentDefaultsTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="ollama_skips_cloud_env_keys",
+          model_id="gpt-oss:20b",
+          kwargs={},
+          env={
+              "OPENAI_API_KEY": "openai-key",
+              "LANGEXTRACT_API_KEY": "fallback",
+          },
+          provider_class=ollama.OllamaLanguageModel,
+          expected_key=None,
+      ),
+      dict(
+          testcase_name="ollama_keeps_explicit_key",
+          model_id="gpt-oss:20b",
+          kwargs={"api_key": "proxy-key"},
+          env={"OPENAI_API_KEY": "openai-key"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_key="proxy-key",
+      ),
+      dict(
+          testcase_name="openai_uses_env_key",
+          model_id="gpt-4o",
+          kwargs={},
+          env={"OPENAI_API_KEY": "openai-key"},
+          provider_class=openai.OpenAILanguageModel,
+          expected_key="openai-key",
+      ),
+      dict(
+          testcase_name="openai_ollama_name_keeps_key_without_ollama_url",
+          model_id="ollama/gpt-4",
+          kwargs={},
+          env={
+              "OPENAI_API_KEY": "openai-key",
+              "OLLAMA_BASE_URL": "http://custom:11434",
+          },
+          provider_class=openai.OpenAILanguageModel,
+          expected_key="openai-key",
+      ),
+      dict(
+          testcase_name="openai_ollama_name_explicit_key_skips_ollama_url",
+          model_id="ollama/gpt-4",
+          kwargs={"api_key": "explicit-key"},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=openai.OpenAILanguageModel,
+          expected_key="explicit-key",
+      ),
+  )
+  def test_cloud_api_key_defaults(
+      self, model_id, kwargs, env, provider_class, expected_key
+  ):
+    with mock.patch.dict(os.environ, env, clear=True):
+      result = factory._kwargs_with_environment_defaults(
+          model_id, kwargs, provider_class=provider_class
+      )
+
+    if expected_key is None:
+      self.assertNotIn("api_key", result)
+    else:
+      self.assertEqual(result["api_key"], expected_key)
+    self.assertNotIn("base_url", result)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="env_url",
+          model_id="gemma2:2b",
+          kwargs={},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url="http://custom:11434",
+      ),
+      dict(
+          testcase_name="env_url_with_none_base_url",
+          model_id="gemma2:2b",
+          kwargs={"base_url": None},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url="http://custom:11434",
+      ),
+      dict(
+          testcase_name="localhost_fallback",
+          model_id="ollama/llama2",
+          kwargs={},
+          env={},
+          provider_class=None,
+          expected_base_url="http://localhost:11434",
+      ),
+      dict(
+          testcase_name="localhost_fallback_with_none_base_url",
+          model_id="ollama/llama2",
+          kwargs={"base_url": None},
+          env={},
+          provider_class=None,
+          expected_base_url="http://localhost:11434",
+      ),
+      dict(
+          testcase_name="explicit_base_url_preserved",
+          model_id="gemma2:2b",
+          kwargs={"base_url": "http://explicit:11434"},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url="http://explicit:11434",
+      ),
+      dict(
+          testcase_name="explicit_model_url_omits_base_url",
+          model_id="ollama/gemma2",
+          kwargs={"model_url": "http://explicit:11434"},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url=None,
+      ),
+      dict(
+          testcase_name="empty_env_var_ignored",
+          model_id="gemma2:2b",
+          kwargs={},
+          env={"OLLAMA_BASE_URL": ""},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url=None,
+      ),
+      dict(
+          testcase_name="proxied_ollama_explicit_key_honors_env_url",
+          model_id="gpt-oss:20b",
+          kwargs={"api_key": "proxy-key"},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=ollama.OllamaLanguageModel,
+          expected_base_url="http://custom:11434",
+      ),
+      dict(
+          testcase_name="vertexai_ollama_name_skips_ollama_url",
+          model_id="ollama/gemini-2.5-flash",
+          kwargs={"vertexai": True},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=None,
+          expected_base_url=None,
+      ),
+      dict(
+          testcase_name="other_provider_skips_env_url",
+          model_id="gpt-4o",
+          kwargs={},
+          env={"OLLAMA_BASE_URL": "http://custom:11434"},
+          provider_class=openai.OpenAILanguageModel,
+          expected_base_url=None,
+      ),
+  )
+  def test_ollama_base_url_defaults(
+      self, model_id, kwargs, env, provider_class, expected_base_url
+  ):
+    with mock.patch.dict(os.environ, env, clear=True):
+      result = factory._kwargs_with_environment_defaults(
+          model_id, kwargs, provider_class=provider_class
+      )
+
+    if expected_base_url is None:
+      self.assertNotIn("base_url", result)
+    else:
+      self.assertEqual(result["base_url"], expected_base_url)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="with_env",
+          model_id="gpt-oss:20b",
+          env={
+              "OPENAI_API_KEY": "openai-key",
+              "OLLAMA_BASE_URL": "http://custom:11434",
+          },
+          expected_base_url="http://custom:11434",
+      ),
+      dict(
+          testcase_name="without_env",
+          model_id="gemma2:2b",
+          env={},
+          expected_base_url=None,
+      ),
+  )
+  def test_ollama_subclass_defaults(self, model_id, env, expected_base_url):
+
+    class GatewayOllamaModel(ollama.OllamaLanguageModel):
+      pass
+
+    with mock.patch.dict(os.environ, env, clear=True):
+      result = factory._kwargs_with_environment_defaults(
+          model_id, {}, provider_class=GatewayOllamaModel
+      )
+
+    self.assertNotIn("api_key", result)
+    if expected_base_url is None:
+      self.assertNotIn("base_url", result)
+    else:
+      self.assertEqual(result["base_url"], expected_base_url)
+
+  def test_is_ollama_provider_false_cases(self):
+    module_name = factory._OLLAMA_PROVIDER_MODULE
+    partially_imported = py_types.ModuleType(module_name)
+
+    self.assertFalse(factory._is_ollama_provider(lambda **kwargs: None))
+    with mock.patch.dict(sys.modules, {module_name: partially_imported}):
+      self.assertFalse(factory._is_ollama_provider(openai.OpenAILanguageModel))
+    with mock.patch.dict(sys.modules):
+      sys.modules.pop(module_name, None)
+      self.assertFalse(factory._is_ollama_provider(openai.OpenAILanguageModel))
+
+  @mock.patch.dict(
+      os.environ,
+      {
+          "OPENAI_API_KEY": "openai-key",
+          "OLLAMA_BASE_URL": "http://custom:11434",
+      },
+      clear=True,
+  )
+  def test_create_model_for_gpt_oss_uses_ollama_without_openai_key(self):
+    router.clear()
+    self.addCleanup(router.clear)
+    self.enter_context(
+        mock.patch.object(providers, "load_plugins_once", autospec=True)
+    )
+
+    model = factory.create_model(factory.ModelConfig(model_id="gpt-oss:20b"))
+
+    self.assertIsInstance(model, ollama.OllamaLanguageModel)
+    self.assertIsNone(model._api_key)
+    self.assertEqual(model._model_url, "http://custom:11434")
+
+  @mock.patch.dict(os.environ, {"OPENAI_API_KEY": "openai-key"}, clear=True)
+  def test_schema_path_for_gpt_oss_does_not_receive_openai_key(self):
+    router.clear()
+    self.addCleanup(router.clear)
+    self.enter_context(
+        mock.patch.object(providers, "load_plugins_once", autospec=True)
+    )
+
+    model = factory.create_model(
+        factory.ModelConfig(model_id="gpt-oss:20b"),
+        examples=[
+            data.ExampleData(
+                text="Alice arrived.",
+                extractions=[
+                    data.Extraction(
+                        extraction_class="person", extraction_text="Alice"
+                    )
+                ],
+            )
+        ],
+        use_schema_constraints=True,
+    )
+
+    self.assertIsInstance(model, ollama.OllamaLanguageModel)
+    self.assertIsNone(model._api_key)
 
 
 if __name__ == "__main__":

@@ -784,6 +784,188 @@ class OpenAIBatchHelperTest(parameterized.TestCase):
       openai_batch.BatchConfig(enabled=True, completion_window='1h')
 
 
+class OpenAIBatchLifecycleTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(testcase_name='http_503', err=_StatusError(503)),
+      dict(testcase_name='http_429', err=_StatusError(429)),
+      dict(testcase_name='http_502', err=_StatusError(502)),
+      dict(testcase_name='connection_error', err=ConnectionError('reset')),
+      dict(testcase_name='timeout_error', err=TimeoutError('timed out')),
+  )
+  @mock.patch(
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
+  )
+  def test_poll_retries_transient_errors_until_completed(self, mock_sleep, err):
+    client = _FakeClient()
+    completed = py_types.SimpleNamespace(
+        status='completed', output_file_id='out-1'
+    )
+    client.batches.retrieve = mock.Mock(side_effect=[err, completed])
+    client.files.set_content('out-1', _make_output_line('idx-000000', 'ok'))
+
+    cfg = openai_batch.BatchConfig(
+        enabled=True,
+        threshold=1,
+        completion_window='24h',
+        poll_interval=2,
+        timeout=30,
+    )
+
+    with self.assertLogs(level='WARNING') as logs:
+      res = openai_batch.infer_batch(
+          client=client,
+          model_id='gpt-test',
+          prompts=['p0'],
+          cfg=cfg,
+          request_builder=lambda p: {
+              'model': 'gpt-test',
+              'messages': [{'role': 'user', 'content': p}],
+          },
+      )
+
+    self.assertEqual(res, ['ok'])
+    self.assertEqual(client.batches.retrieve.call_count, 2)
+    mock_sleep.assert_called_once_with(2)
+    self.assertIn('Transient error polling', '\n'.join(logs.output))
+
+  @parameterized.named_parameters(
+      dict(testcase_name='http_404', err=_StatusError(404)),
+      dict(testcase_name='http_401', err=_StatusError(401)),
+      dict(testcase_name='runtime_error', err=RuntimeError('bad request')),
+  )
+  @mock.patch(
+      'langextract.providers.openai_batch.time.sleep',
+      return_value=None,
+      autospec=True,
+  )
+  def test_poll_does_not_retry_non_transient_errors(self, mock_sleep, err):
+    client = _FakeClient()
+    client.batches.retrieve = mock.Mock(side_effect=err)
+
+    cfg = openai_batch.BatchConfig(
+        enabled=True,
+        threshold=1,
+        completion_window='24h',
+        poll_interval=2,
+        timeout=30,
+    )
+
+    with self.assertRaisesRegex(
+        exceptions.InferenceRuntimeError, 'job retrieve failed'
+    ):
+      openai_batch.infer_batch(
+          client=client,
+          model_id='gpt-test',
+          prompts=['p0'],
+          cfg=cfg,
+          request_builder=lambda p: {
+              'model': 'gpt-test',
+              'messages': [{'role': 'user', 'content': p}],
+          },
+      )
+
+    self.assertEqual(client.batches.retrieve.call_count, 1)
+    mock_sleep.assert_not_called()
+
+  @mock.patch('langextract.providers.openai_batch.time.sleep', autospec=True)
+  @mock.patch('langextract.providers.openai_batch.time.time', autospec=True)
+  def test_poll_transient_errors_respect_timeout(self, mock_time, mock_sleep):
+    now = [0.0]
+    mock_time.side_effect = lambda: now[0]
+
+    def advance_clock(seconds):
+      now[0] += seconds
+
+    mock_sleep.side_effect = advance_clock
+    client = _FakeClient()
+    client.batches.retrieve = mock.Mock(side_effect=_StatusError(503))
+
+    cfg = openai_batch.BatchConfig(
+        enabled=True,
+        threshold=1,
+        completion_window='24h',
+        poll_interval=3,
+        timeout=5,
+    )
+
+    with self.assertRaisesRegex(exceptions.InferenceRuntimeError, 'timed out'):
+      openai_batch.infer_batch(
+          client=client,
+          model_id='gpt-test',
+          prompts=['p0'],
+          cfg=cfg,
+          request_builder=lambda p: {
+              'model': 'gpt-test',
+              'messages': [{'role': 'user', 'content': p}],
+          },
+      )
+
+    self.assertEqual(client.batches.retrieve.call_count, 2)
+    self.assertEqual(mock_sleep.call_count, 2)
+    mock_sleep.assert_called_with(3)
+    self.assertEqual(client.batches.cancelled, ['batch-1'])
+
+  def test_on_job_create_error_does_not_delete_live_input_file(self):
+    client = _FakeClient()
+
+    def failing_hook(_job):
+      raise ValueError('hook failed')
+
+    cfg = openai_batch.BatchConfig(
+        enabled=True,
+        threshold=1,
+        completion_window='24h',
+        poll_interval=1,
+        timeout=5,
+        on_job_create=failing_hook,
+    )
+
+    with self.assertRaisesRegex(ValueError, 'hook failed'):
+      openai_batch.infer_batch(
+          client=client,
+          model_id='gpt-test',
+          prompts=['p0'],
+          cfg=cfg,
+          request_builder=lambda p: {
+              'model': 'gpt-test',
+              'messages': [{'role': 'user', 'content': p}],
+          },
+      )
+
+    self.assertEmpty(client.files.deleted)
+
+  def test_missing_batch_id_deletes_uploaded_input_file(self):
+    client = _FakeClient()
+    client.batches.create = mock.Mock(return_value=py_types.SimpleNamespace())
+
+    cfg = openai_batch.BatchConfig(
+        enabled=True,
+        threshold=1,
+        completion_window='24h',
+        poll_interval=1,
+        timeout=5,
+    )
+
+    with self.assertRaisesRegex(
+        exceptions.InferenceRuntimeError, 'returned no batch id'
+    ):
+      openai_batch.infer_batch(
+          client=client,
+          model_id='gpt-test',
+          prompts=['p0'],
+          cfg=cfg,
+          request_builder=lambda p: {
+              'model': 'gpt-test',
+              'messages': [{'role': 'user', 'content': p}],
+          },
+      )
+
+    self.assertEqual(client.files.deleted, ['file-1'])
+
+
 class CollectOutputsFromJsonlTest(parameterized.TestCase):
 
   def test_truncated_batch_item_is_kept_and_logged(self):

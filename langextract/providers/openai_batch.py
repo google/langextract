@@ -23,9 +23,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import dataclasses
+import importlib
 import io
 import json
 import logging
+import sys
 import time
 from typing import Any
 
@@ -46,6 +48,8 @@ _OUTPUT_DOWNLOAD_MAX_ATTEMPTS = 3
 # OpenAI can briefly return 403 after job completion before the output file
 # becomes readable; retry before surfacing the permission hint.
 _OUTPUT_DOWNLOAD_RETRY_STATUSES = frozenset((403,))
+_POLL_RETRY_STATUSES = frozenset((429, 500, 502, 503, 504))
+_HTTPX_MODULE_NAMES = ('httpx', 'httpx2')
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -253,6 +257,41 @@ def _error_status_code(error: Exception) -> int | None:
   return getattr(error, 'status_code', None) or getattr(
       response, 'status_code', None
   )
+
+
+def _is_transient_poll_error(error: Exception) -> bool:
+  """Returns whether a batch status poll error is transient and retryable."""
+  status_code = _error_status_code(error)
+  if status_code is not None:
+    return status_code in _POLL_RETRY_STATUSES
+
+  if isinstance(error, (ConnectionError, TimeoutError)):
+    return True
+
+  # Check openai.APIConnectionError (including APITimeoutError) only when
+  # openai is already loaded so this module stays importable without openai.
+  openai_mod = sys.modules.get('openai')
+  api_conn_err = getattr(openai_mod, 'APIConnectionError', None)
+  if isinstance(api_conn_err, type) and isinstance(error, api_conn_err):
+    return True
+
+  for module_name in _HTTPX_MODULE_NAMES:
+    try:
+      http_mod = importlib.import_module(module_name)
+    except ImportError:
+      continue
+    if isinstance(
+        error,
+        (
+            http_mod.TimeoutException,
+            http_mod.NetworkError,
+            http_mod.RemoteProtocolError,
+            http_mod.ProxyError,
+        ),
+    ):
+      return True
+
+  return False
 
 
 def _download_error_message(error: Exception) -> str:
@@ -488,8 +527,6 @@ def _infer_batch_one_job(
       create_kwargs['metadata'] = dict(cfg.metadata)
 
     job = client.batches.create(**create_kwargs)
-    if cfg.on_job_create:
-      cfg.on_job_create(job)
     batch_id = _field(job, 'id')
   except Exception as e:
     _delete_uploaded_input_file(client, input_file_id)
@@ -500,10 +537,14 @@ def _infer_batch_one_job(
     ) from e
 
   if not batch_id:
+    _delete_uploaded_input_file(client, input_file_id)
     raise exceptions.InferenceRuntimeError(
         'OpenAI Batch API job create returned no batch id',
         provider='OpenAI',
     )
+
+  if cfg.on_job_create:
+    cfg.on_job_create(job)
 
   logging.info(
       'Created OpenAI Batch API job %s for %d prompts', batch_id, len(prompts)
@@ -530,6 +571,16 @@ def _infer_batch_one_job(
     try:
       job = client.batches.retrieve(batch_id)
     except Exception as e:
+      if _is_transient_poll_error(e):
+        logging.warning(
+            'Transient error polling OpenAI Batch API job %s: %s. Retrying in'
+            ' %ss...',
+            batch_id,
+            e,
+            cfg.poll_interval,
+        )
+        time.sleep(cfg.poll_interval)
+        continue
       raise exceptions.InferenceRuntimeError(
           f'OpenAI Batch API job retrieve failed: {e}',
           original=e,

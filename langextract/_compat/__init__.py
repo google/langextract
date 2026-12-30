@@ -20,4 +20,16 @@ in this directory will be removed in v2.0.0.
 
 from __future__ import annotations
 
+import importlib
+import types
+
 __all__ = ["inference", "schema", "exceptions", "registry"]
+
+_LAZY_SUBMODULES = frozenset(__all__)
+
+
+def __getattr__(name: str) -> types.ModuleType:
+  """Lazily imports compatibility submodules listed in __all__."""
+  if name in _LAZY_SUBMODULES:
+    return importlib.import_module(f"{__name__}.{name}")
+  raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

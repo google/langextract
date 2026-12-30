@@ -612,6 +612,17 @@ class TestOllamaLanguageModel(absltest.TestCase):
           "Timeout from constructor should flow through infer()",
       )
 
+  def test_default_constraint_is_not_shared_across_instances(self):
+    first = ollama.OllamaLanguageModel(model_id="test-model")
+    second = ollama.OllamaLanguageModel(model_id="test-model")
+    explicit_none = ollama.OllamaLanguageModel(
+        model_id="test-model", constraint=None
+    )
+
+    self.assertIsNot(first._constraint, second._constraint)
+    self.assertIsInstance(explicit_none._constraint, types.Constraint)
+    self.assertIsNot(first._constraint, explicit_none._constraint)
+
 
 class TestGeminiLanguageModel(absltest.TestCase):
 
@@ -932,7 +943,7 @@ class TestOpenAILanguageModelInference(parameterized.TestCase):
     call_args = mock_client.chat.completions.create.call_args
     self.assertEqual(call_args.kwargs["model"], "gpt-4o-mini")
     self.assertEqual(call_args.kwargs["temperature"], temperature)
-    self.assertEqual(call_args.kwargs["n"], 1)
+    self.assertNotIn("n", call_args.kwargs)
     self.assertEqual(len(call_args.kwargs["messages"]), 2)
     self.assertEqual(call_args.kwargs["messages"][0]["role"], "system")
     self.assertEqual(call_args.kwargs["messages"][1]["role"], "user")
@@ -1031,6 +1042,36 @@ class TestOpenAILanguageModelInference(parameterized.TestCase):
     self.assertEqual(request[expected_param], 256)
     self.assertNotIn(omitted_param, request)
 
+  @mock.patch.object(openai_sdk, "OpenAI", autospec=True)
+  def test_chat_completions_omits_n(self, mock_openai_class):
+    """Models such as gpt-6-luna reject explicit n; rely on the API default."""
+    client = mock_openai_class.return_value
+    client.chat = chat_resources.Chat(client)
+    mock_create = self.enter_context(
+        mock.patch.object(chat_resources.Completions, "create", autospec=True)
+    )
+    mock_create.return_value = chat.ChatCompletion(
+        id="test",
+        created=0,
+        model="gpt-6-luna",
+        object="chat.completion",
+        choices=[{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": '{"result": "ok"}'},
+        }],
+    )
+    model = openai.OpenAILanguageModel(
+        model_id="gpt-6-luna", api_key="test-key"
+    )
+
+    list(model.infer(["test prompt"]))
+
+    mock_create.assert_called_once()
+    request = mock_create.call_args.kwargs
+    self.assertEqual(request["model"], "gpt-6-luna")
+    self.assertNotIn("n", request)
+
   def test_truncated_output_warns_on_length_finish_reason(self):
     truncated_json = '{"extractions": [{"na'
     response = chat.ChatCompletion(
@@ -1100,6 +1141,14 @@ class TestOpenAILanguageModel(absltest.TestCase):
     with self.assertRaises(ValueError) as context:
       model.parse_output("invalid: yaml: bad")
     self.assertIn("Failed to parse output as YAML", str(context.exception))
+
+  def test_openai_parse_output_yaml_rejects_aliases(self):
+    model = openai.OpenAILanguageModel(
+        api_key="test-key", format_type=data.FormatType.YAML
+    )
+
+    with self.assertRaisesRegex(ValueError, "YAML aliases are not allowed"):
+      model.parse_output("a: &a {k: v}\nb: {<<: [*a, *a]}")
 
   def test_openai_no_api_key_raises_error(self):
     with self.assertRaises(exceptions.InferenceConfigError) as context:
@@ -1211,7 +1260,6 @@ class TestOpenAILanguageModel(absltest.TestCase):
     call_args = mock_client.chat.completions.create.call_args
     self.assertEqual(call_args.kwargs["temperature"], 0.0)
     self.assertEqual(call_args.kwargs["model"], "gpt-4o-mini")
-    self.assertEqual(call_args.kwargs["n"], 1)
 
   @mock.patch("openai.OpenAI", autospec=True)
   def test_openai_temperature_none_not_sent(self, mock_openai_class):

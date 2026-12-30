@@ -124,7 +124,7 @@ jobs:
                 repo: context.repo.repo,
                 username: pr.user.login,
               });
-              authorPerm = data.permission || 'none';
+              authorPerm = data.role_name || 'none';
             } catch (_) {
               // User might not have any permissions
             }

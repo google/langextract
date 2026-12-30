@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 import warnings
 
 import yaml
@@ -44,6 +44,64 @@ _FENCE_RE = re.compile(
 )
 
 _THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
+
+
+class _NoAliasSafeLoader(yaml.SafeLoader):
+  """YAML SafeLoader that disallows aliases to prevent expansion DoS."""
+
+  def compose_node(self, parent, index):
+    if self.check_event(yaml.AliasEvent):
+      event = self.get_event()
+      raise yaml.composer.ComposerError(
+          None,
+          None,
+          f"YAML aliases are not allowed: *{event.anchor}",
+          event.start_mark,
+      )
+    return super().compose_node(parent, index)
+
+
+class _NoAliasSafeDumper(yaml.SafeDumper):
+  """Emits alias-free YAML examples and rejects circular references."""
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self._active_ids: set[int] = set()
+
+  def ignore_aliases(self, data):  # pylint: disable=redefined-outer-name
+    del data
+    return True
+
+  def represent_data(self, data):  # pylint: disable=redefined-outer-name
+    """Track only the active ancestor path so siblings can share containers."""
+    if not isinstance(data, (dict, list, tuple, set)):
+      return super().represent_data(data)
+
+    container_id = id(data)
+    if container_id in self._active_ids:
+      raise ValueError(
+          "Circular reference detected while formatting YAML example."
+      )
+    self._active_ids.add(container_id)
+    try:
+      return super().represent_data(data)
+    finally:
+      self._active_ids.remove(container_id)
+
+
+def safe_load_yaml(content: str) -> Any:
+  """Safely loads YAML content while disallowing YAML aliases.
+
+  Args:
+    content: YAML text to parse.
+
+  Returns:
+    Parsed Python object.
+
+  Raises:
+    yaml.YAMLError: If the YAML is invalid or contains an alias.
+  """
+  return yaml.load(content, Loader=_NoAliasSafeLoader)
 
 
 def _normalize_format_type(
@@ -158,8 +216,11 @@ class FormatHandler:
       payload = items
 
     if self.format_type == data.FormatType.YAML:
-      formatted = yaml.safe_dump(
-          payload, default_flow_style=False, sort_keys=False
+      formatted = yaml.dump(
+          payload,
+          Dumper=_NoAliasSafeDumper,
+          default_flow_style=False,
+          sort_keys=False,
       )
     else:
       formatted = json.dumps(payload, indent=2, ensure_ascii=False)
@@ -280,7 +341,7 @@ class FormatHandler:
     """Parse content, retrying without <think> tags on failure."""
     try:
       if self.format_type == data.FormatType.YAML:
-        return yaml.safe_load(content)
+        return safe_load_yaml(content)
       return json.loads(content)
     except (yaml.YAMLError, json.JSONDecodeError):
       if strict:
@@ -289,7 +350,7 @@ class FormatHandler:
       if _THINK_TAG_RE.search(content):
         stripped = _THINK_TAG_RE.sub("", content).strip()
         if self.format_type == data.FormatType.YAML:
-          return yaml.safe_load(stripped)
+          return safe_load_yaml(stripped)
         return json.loads(stripped)
       raise
 
@@ -393,11 +454,10 @@ class FormatHandler:
     """
     rp = dict(resolver_params or {})
 
-    if rp.get("format_handler") is not None:
-      handler = rp.pop("format_handler")
-      for k in list(rp.keys()):
-        if k in cls._LEGACY_FORMAT_KEYS:
-          rp.pop(k, None)
+    handler = rp.pop("format_handler", None)
+    if handler is not None:
+      for k in cls._LEGACY_FORMAT_KEYS:
+        rp.pop(k, None)
       return handler, rp
 
     kwargs = {
@@ -419,12 +479,13 @@ class FormatHandler:
 
     used_legacy = []
     for legacy_key, fh_key in mapping.items():
-      if legacy_key in rp and rp[legacy_key] is not None:
-        val = rp.pop(legacy_key)
-        if fh_key == "format_type":
-          val = _normalize_format_type(val)
-        kwargs[fh_key] = val
-        used_legacy.append(legacy_key)
+      val = rp.pop(legacy_key, None)
+      if val is None:
+        continue
+      if fh_key == "format_type":
+        val = _normalize_format_type(val)
+      kwargs[fh_key] = val
+      used_legacy.append(legacy_key)
 
     if warn_on_legacy and used_legacy:
       warnings.warn(

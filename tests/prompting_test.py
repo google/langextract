@@ -12,10 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
+import tempfile
 import textwrap
 
 from absl.testing import absltest
 from absl.testing import parameterized
+import yaml
 
 from langextract import prompting
 from langextract.core import data
@@ -589,6 +592,45 @@ class ContextAwarePromptBuilderTest(absltest.TestCase):
     self.assertIn(context_prefix, prompt)
     self.assertIn("Previous chunk text.", prompt)
     self.assertIn("Extra info here.", prompt)
+
+
+class ReadPromptTemplateStructuredFromFileTest(absltest.TestCase):
+  """Tests for read_prompt_template_structured_from_file."""
+
+  def test_reads_valid_yaml_prompt_template(self):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      yaml_path = pathlib.Path(tmp_dir) / "prompt.yaml"
+      yaml_path.write_text(
+          textwrap.dedent("""\
+              description: Extract entities.
+              examples: []
+          """),
+          encoding="utf-8",
+      )
+      template = prompting.read_prompt_template_structured_from_file(
+          str(yaml_path), format_type=data.FormatType.YAML
+      )
+    self.assertEqual(template.description, "Extract entities.")
+    self.assertEmpty(template.examples)
+
+  def test_rejects_yaml_aliases_in_prompt_template(self):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      yaml_path = pathlib.Path(tmp_dir) / "prompt.yaml"
+      yaml_path.write_text(
+          textwrap.dedent("""\
+              base: &a
+                description: Extract entities.
+                examples: []
+              <<: [*a, *a]
+          """),
+          encoding="utf-8",
+      )
+      with self.assertRaises(prompting.ParseError) as ctx:
+        prompting.read_prompt_template_structured_from_file(
+            str(yaml_path), format_type=data.FormatType.YAML
+        )
+    self.assertIsInstance(ctx.exception.__cause__, yaml.YAMLError)
+    self.assertIn("YAML aliases are not allowed", str(ctx.exception.__cause__))
 
 
 if __name__ == "__main__":

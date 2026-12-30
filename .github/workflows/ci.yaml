@@ -190,6 +190,7 @@ jobs:
   plugin-integration-test:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -206,38 +207,42 @@ jobs:
         uses: tj-actions/changed-files@24d32ffd492484c1d75e0c0b894501ddb9d30d62 # v47
         with:
           files: |
-            langextract/providers/**
-            langextract/factory.py
-            langextract/inference.py
+            langextract/**
+            scripts/create_provider_plugin.py
             tests/provider_plugin_test.py
+            tests/create_provider_plugin_test.py
             pyproject.toml
+            tox.ini
             .github/workflows/ci.yaml
 
       - name: Skip if no provider changes
         if: steps.provider-changes.outputs.any_changed == 'false'
-        run: |
-          echo "No provider-related changes detected – skipping plugin integration test."
-          exit 0
+        run: echo "No provider-related changes detected – skipping plugin integration test."
 
       - name: Set up Python 3.11
+        if: steps.provider-changes.outputs.any_changed != 'false'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
 
       - name: Install dependencies
+        if: steps.provider-changes.outputs.any_changed != 'false'
         run: |
           python -m pip install --upgrade pip
           pip install tox
 
       - name: Run plugin smoke test
+        if: steps.provider-changes.outputs.any_changed != 'false'
         run: tox -e plugin-smoke
 
       - name: Run plugin integration test
+        if: steps.provider-changes.outputs.any_changed != 'false'
         run: tox -e plugin-integration
 
   ollama-integration-test:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -254,42 +259,73 @@ jobs:
         uses: tj-actions/changed-files@24d32ffd492484c1d75e0c0b894501ddb9d30d62 # v47
         with:
           files: |
-            langextract/inference.py
+            langextract/**
             examples/ollama/**
             tests/test_ollama_integration.py
+            pyproject.toml
+            tox.ini
             .github/workflows/ci.yaml
 
       - name: Skip if no Ollama changes
         if: steps.changes.outputs.any_changed == 'false'
-        run: |
-          echo "No Ollama-related changes detected – skipping job."
-          exit 0
+        run: echo "No Ollama-related changes detected – skipping job."
 
       - name: Set up Python 3.11
+        if: steps.changes.outputs.any_changed != 'false'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
 
       - name: Launch Ollama container
+        if: steps.changes.outputs.any_changed != 'false'
         run: |
+          set -euo pipefail
           docker run -d --name ollama \
             -p 127.0.0.1:11434:11434 \
             -v ollama:/root/.ollama \
             ollama/ollama:0.5.4
-          for i in {1..20}; do
-            curl -fs http://localhost:11434/api/version && break
+          ready=0
+          for _ in {1..20}; do
+            if curl -fs --connect-timeout 2 --max-time 5 http://127.0.0.1:11434/api/version; then
+              ready=1
+              break
+            fi
             sleep 3
           done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::Ollama container did not become ready after 20 attempts."
+            docker logs ollama || true
+            exit 1
+          fi
 
       - name: Pull gemma2 model
-        run: docker exec ollama ollama pull gemma2:2b || true
+        if: steps.changes.outputs.any_changed != 'false'
+        run: |
+          set -euo pipefail
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker exec ollama ollama pull gemma2:2b; then
+              pulled=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Attempt $attempt to pull gemma2:2b failed; retrying..."
+              sleep 5
+            fi
+          done
+          if [ "$pulled" -ne 1 ]; then
+            echo "::error::Failed to pull gemma2:2b after 3 attempts."
+            exit 1
+          fi
 
       - name: Install tox
+        if: steps.changes.outputs.any_changed != 'false'
         run: |
           python -m pip install --upgrade pip
           pip install tox
 
       - name: Run Ollama integration tests
+        if: steps.changes.outputs.any_changed != 'false'
         run: tox -e ollama-integration
 
   validate-fork-inputs:

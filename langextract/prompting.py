@@ -21,7 +21,6 @@ import pathlib
 
 import pydantic
 from typing_extensions import override
-import yaml
 
 from langextract.core import data
 from langextract.core import exceptions
@@ -55,6 +54,9 @@ def read_prompt_template_structured_from_file(
 ) -> PromptTemplateStructured:
   """Reads a structured prompt template from a file.
 
+  YAML aliases (such as `*alias`) are disallowed to prevent alias-expansion
+  attacks.
+
   Args:
     prompt_path: Path to a file containing PromptTemplateStructured data.
     format_type: The format of the file; YAML or JSON.
@@ -63,7 +65,8 @@ def read_prompt_template_structured_from_file(
     A PromptTemplateStructured object loaded from the file.
 
   Raises:
-    ParseError: If the file cannot be parsed successfully.
+    ParseError: If the file cannot be parsed successfully, including when a
+      YAML template contains aliases.
   """
   adapter = pydantic.TypeAdapter(PromptTemplateStructured)
   try:
@@ -71,7 +74,7 @@ def read_prompt_template_structured_from_file(
       data_dict = {}
       prompt_content = f.read()
       if format_type == data.FormatType.YAML:
-        data_dict = yaml.safe_load(prompt_content)
+        data_dict = format_handler.safe_load_yaml(prompt_content)
       elif format_type == data.FormatType.JSON:
         data_dict = json.loads(prompt_content)
       return adapter.validate_python(data_dict)

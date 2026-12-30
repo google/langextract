@@ -15,6 +15,7 @@
 """Tests for centralized format handler."""
 
 import textwrap
+import warnings
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -22,6 +23,7 @@ from absl.testing import parameterized
 from langextract import prompting
 from langextract import resolver
 from langextract.core import data
+from langextract.core import exceptions
 from langextract.core import format_handler
 
 
@@ -368,6 +370,259 @@ class NonGeminiModelParsingTest(parameterized.TestCase):
       format_handler.FormatHandler(format_type="xml")
     with self.assertRaises(TypeError):
       format_handler.FormatHandler(format_type=123)  # type: ignore[arg-type]
+
+
+class FromResolverParamsNoneHandlingTest(parameterized.TestCase):
+
+  def test_none_format_handler_is_stripped_and_preserves_base_defaults(self):
+    handler, remaining = format_handler.FormatHandler.from_resolver_params(
+        resolver_params={
+            "format_handler": None,
+            "fuzzy_alignment_threshold": 0.8,
+        },
+        base_format_type=data.FormatType.YAML,
+        base_use_fences=False,
+        warn_on_legacy=False,
+    )
+
+    self.assertEqual(handler.format_type, data.FormatType.YAML)
+    self.assertIs(handler.use_fences, False)
+    self.assertEqual(remaining, {"fuzzy_alignment_threshold": 0.8})
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="fence_output",
+          key="fence_output",
+          attr="use_fences",
+          expected=False,
+      ),
+      dict(
+          testcase_name="format_type",
+          key="format_type",
+          attr="format_type",
+          expected=data.FormatType.YAML,
+      ),
+      dict(
+          testcase_name="strict_fences",
+          key="strict_fences",
+          attr="strict_fences",
+          expected=False,
+      ),
+      dict(
+          testcase_name="require_extractions_key",
+          key="require_extractions_key",
+          attr="use_wrapper",
+          expected=True,
+      ),
+      dict(
+          testcase_name="extraction_attributes_suffix",
+          key="extraction_attributes_suffix",
+          attr="attribute_suffix",
+          expected="_props",
+      ),
+      dict(
+          testcase_name="attribute_suffix",
+          key="attribute_suffix",
+          attr="attribute_suffix",
+          expected="_props",
+      ),
+  )
+  def test_none_legacy_key_is_stripped_without_overriding_defaults(
+      self, key, attr, expected
+  ):
+    with warnings.catch_warnings():
+      warnings.simplefilter("error", DeprecationWarning)
+      handler, remaining = format_handler.FormatHandler.from_resolver_params(
+          resolver_params={key: None, "fuzzy_alignment_threshold": 0.9},
+          base_format_type=data.FormatType.YAML,
+          base_use_fences=False,
+          base_attribute_suffix="_props",
+          base_use_wrapper=True,
+          warn_on_legacy=True,
+      )
+
+    actual = getattr(handler, attr)
+    if isinstance(expected, bool):
+      self.assertIs(actual, expected)
+    else:
+      self.assertEqual(actual, expected)
+    self.assertEqual(remaining, {"fuzzy_alignment_threshold": 0.9})
+
+
+class YamlAliasRejectionTest(parameterized.TestCase):
+  """Regression tests ensuring YAML aliases and alias ladders are rejected."""
+
+  def test_shared_attributes_round_trip_without_aliases(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    shared_list = ["red", "blue"]
+    shared_dict = {"team": shared_list}
+    extractions = [
+        data.Extraction("person", "Alice", attributes=shared_dict),
+        data.Extraction("person", "Bob", attributes=shared_dict),
+        data.Extraction("person", "Carol", attributes={"team": shared_list}),
+    ]
+
+    formatted = handler.format_extraction_example(extractions)
+
+    self.assertNotIn("&", formatted)
+    self.assertNotIn("*", formatted)
+    self.assertEqual(
+        handler.parse_output(formatted),
+        [
+            {"person": "Alice", "person_attributes": {"team": ["red", "blue"]}},
+            {"person": "Bob", "person_attributes": {"team": ["red", "blue"]}},
+            {"person": "Carol", "person_attributes": {"team": ["red", "blue"]}},
+        ],
+    )
+
+  def test_circular_dict_attributes_raise_value_error(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    attributes = {}
+    attributes["self"] = attributes
+    extraction = data.Extraction("person", "Alice", attributes=attributes)
+
+    with self.assertRaisesRegex(
+        ValueError,
+        r"^Circular reference detected while formatting YAML example\.$",
+    ):
+      handler.format_extraction_example([extraction])
+
+  def test_circular_list_attributes_raise_value_error(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    nested = []
+    nested.append(nested)
+    extraction = data.Extraction(
+        "person", "Alice", attributes={"cycle": nested}
+    )
+
+    with self.assertRaisesRegex(
+        ValueError,
+        r"^Circular reference detected while formatting YAML example\.$",
+    ):
+      handler.format_extraction_example([extraction])
+
+  def test_resolver_respects_parse_error_suppression_for_aliases(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML, use_fences=False
+    )
+    instance = resolver.Resolver(format_handler=handler)
+    output = "extractions:\n  - &a {person: Alice}\n  - *a"
+
+    with self.assertRaisesRegex(
+        resolver.ResolverParsingError, "YAML aliases are not allowed"
+    ):
+      instance.resolve(output, suppress_parse_errors=False)
+    self.assertEqual(instance.resolve(output, suppress_parse_errors=True), [])
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="direct_alias",
+          yaml_output=textwrap.dedent("""\
+              ```yaml
+              a: &a
+                person: Alice
+              extractions:
+                - *a
+              ```"""),
+      ),
+      dict(
+          testcase_name="merge_key_alias_ladder",
+          yaml_output=textwrap.dedent("""\
+              ```yaml
+              a: &a {person: Alice}
+              b: &b {<<: [*a, *a]}
+              extractions:
+                - <<: [*b, *b]
+              ```"""),
+      ),
+      dict(
+          testcase_name="think_tag_fallback_with_alias",
+          yaml_output=textwrap.dedent("""\
+              <think>Let me think...</think>
+              a: &a {person: Alice}
+              extractions:
+                - <<: [*a, *a]"""),
+      ),
+      dict(
+          testcase_name="alias_in_mapping_key",
+          yaml_output=textwrap.dedent("""\
+              ```yaml
+              k: &k person
+              extractions:
+                - *k: Alice
+              ```"""),
+      ),
+  )
+  def test_yaml_rejects_aliases_and_merge_key_amplification(self, yaml_output):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=True,
+    )
+    with self.assertRaisesRegex(
+        exceptions.FormatParseError, "YAML aliases are not allowed"
+    ):
+      handler.parse_output(yaml_output)
+
+  def test_yaml_with_think_tags_parses_without_aliases(self):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=False,
+    )
+    yaml_output = textwrap.dedent("""\
+        <think>Analyzing text...</think>
+        extractions:
+          - person: Alice""")
+    parsed = handler.parse_output(yaml_output)
+    self.assertLen(parsed, 1)
+    self.assertEqual(parsed[0]["person"], "Alice")
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="unreferenced_anchor",
+          yaml_output=textwrap.dedent("""\
+              extractions:
+                - &a
+                  person: Alice"""),
+          expected=[{"person": "Alice"}],
+      ),
+      dict(
+          testcase_name="inline_non_alias_merge_mapping",
+          yaml_output=textwrap.dedent("""\
+              extractions:
+                - <<: {person: Alice}"""),
+          expected=[{"person": "Alice"}],
+      ),
+      dict(
+          testcase_name="alias_like_literal_scalars",
+          yaml_output=textwrap.dedent("""\
+              extractions:
+                - person: "*example"
+                  person_attributes:
+                    note: "A & B"
+              """),
+          expected=[
+              {"person": "*example", "person_attributes": {"note": "A & B"}}
+          ],
+      ),
+  )
+  def test_yaml_allows_non_alias_constructs(self, yaml_output, expected):
+    handler = format_handler.FormatHandler(
+        format_type=data.FormatType.YAML,
+        use_wrapper=True,
+        wrapper_key="extractions",
+        use_fences=False,
+    )
+    self.assertEqual(handler.parse_output(yaml_output), expected)
 
 
 if __name__ == "__main__":

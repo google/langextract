@@ -35,7 +35,7 @@ import os
 import re
 import tempfile
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Literal, Protocol
 import uuid
 
 from absl import logging
@@ -52,7 +52,22 @@ _EXT_JSON = ".json"
 _EXT_JSONL = ".jsonl"
 _KEY_IDX = "idx-"
 _CACHE_PREFIX = "cache"
-_UNSET = object()
+
+
+class _Unset(enum.Enum):
+  """Falsy sentinel distinguishing omitted BatchConfig fields from None."""
+
+  UNSET = 0
+
+  def __bool__(self) -> Literal[False]:
+    return False
+
+  def __repr__(self) -> str:
+    return "_UNSET"
+
+
+_UNSET = _Unset.UNSET
+
 # google-genai <3.0 uses httpx/httpcore; >=3.0 uses httpx2/httpcore2.
 _HTTPX_LOGGER_NAMES = ("httpx", "httpx2")
 _HTTP_TRANSPORT_LOGGER_NAMES = (
@@ -126,7 +141,6 @@ class BatchConfig:
     validations = [
         (self.threshold >= 1, "batch.threshold must be >= 1"),
         (self.poll_interval > 0, "batch.poll_interval must be > 0"),
-        (self.timeout > 0, "batch.timeout must be > 0"),
         (self.timeout > 0, "batch.timeout must be > 0"),
         (self.max_prompts_per_job > 0, "batch.max_prompts_per_job must be > 0"),
     ]
@@ -242,13 +256,22 @@ def _get_project_location(
 
 
 def _get_bucket_name(project: str | None, location: str) -> str:
-  """Generate consistent GCS bucket name for batch operations."""
+  """Generate consistent GCS bucket name for batch operations.
+
+  Raises:
+    InferenceConfigError: If project is missing or blank.
+  """
+  if not project or not project.strip():
+    raise exceptions.InferenceConfigError(
+        "A Google Cloud project is required for Vertex AI Batch API. Pass"
+        " project=... or set GOOGLE_CLOUD_PROJECT."
+    )
   base = f"langextract-{project}-{location}-batch".lower()
   return re.sub(r"[^a-z0-9._-]", "-", base)
 
 
 def _ensure_bucket_lifecycle(
-    bucket: storage.Bucket, retention_days: int | None
+    bucket: storage.Bucket, retention_days: int | _Unset | None
 ) -> None:
   """Ensure bucket has a lifecycle rule to delete objects after retention_days.
 
@@ -258,9 +281,14 @@ def _ensure_bucket_lifecycle(
 
   Args:
     bucket: The GCS bucket to configure.
-    retention_days: Number of days to keep objects. If None, no rule is added.
+    retention_days: Number of days to keep objects. If None, unset, or <= 0, no
+      rule is added.
   """
-  if retention_days is None or retention_days <= 0:
+  if (
+      retention_days is None
+      or isinstance(retention_days, _Unset)
+      or retention_days <= 0
+  ):
     return
 
   # Check if rule already exists
@@ -752,17 +780,48 @@ def _is_max_tokens_finish(resp: Any) -> bool:
   )
 
 
+def _reject_unusable_line(
+    problem: str,
+    cfg: BatchConfig,
+    original: Exception | None = None,
+) -> None:
+  """Raise for an unusable output line, or log a warning if ignored.
+
+  Omits the raw line text from messages because it may contain document text.
+
+  Raises:
+    InferenceRuntimeError: If errors are not ignored.
+  """
+  message = f"Batch output line is {problem}"
+  if cfg.ignore_item_errors:
+    logging.warning("Batch API: Ignoring output line: %s", message)
+    return
+  error = exceptions.InferenceRuntimeError(
+      message, original=original, provider="Gemini"
+  )
+  if original is not None:
+    raise error from original
+  raise error
+
+
 def _parse_batch_line(
     line: str, outputs: dict[int, str], cfg: BatchConfig
 ) -> None:
   """Parse a single line from batch output JSONL.
 
   Raises:
-    InferenceRuntimeError: If the item failed and errors are not ignored.
+    InferenceRuntimeError: If the item failed or the line is not a JSON
+      object, and errors are not ignored.
   """
   try:
     obj = json.loads(line)
-  except json.JSONDecodeError:
+  except json.JSONDecodeError as e:
+    _reject_unusable_line(f"not valid JSON: {e}", cfg, original=e)
+    return
+  if not isinstance(obj, dict):
+    _reject_unusable_line(
+        f"valid JSON but not an object (got {type(obj).__name__})", cfg
+    )
     return
 
   key = obj.get("key", "")
@@ -795,6 +854,7 @@ def _extract_from_file(
     job: genai.types.BatchJob,
     cfg: BatchConfig,
     expected_count: int,
+    project: str | None = None,
 ) -> list[str]:
   """Extract text outputs from file-based batch results, preserving order.
 
@@ -805,6 +865,8 @@ def _extract_from_file(
     job: Completed batch job object with result location.
     cfg: Batch configuration including error handling settings.
     expected_count: Number of prompts submitted (for order preservation).
+    project: Optional GCP project ID for GCS result downloads. Falls back to
+        client or GOOGLE_CLOUD_PROJECT if omitted.
 
   Returns:
     List of text outputs corresponding 1:1 to input prompts. Missing results
@@ -833,8 +895,10 @@ def _extract_from_file(
 
   bucket_name, _, prefix = gcs_uri[5:].partition("/")
 
-  project = getattr(client, "project", None) or os.getenv(
-      "GOOGLE_CLOUD_PROJECT"
+  project = (
+      project
+      or getattr(client, "project", None)
+      or os.getenv("GOOGLE_CLOUD_PROJECT")
   )
   storage_client = storage.Client(project=project)
   bucket = storage_client.bucket(bucket_name)
@@ -909,7 +973,8 @@ def infer_batch(
     RuntimeError: If batch job fails or individual items have errors
         (when cfg.ignore_item_errors is False).
     TimeoutError: If batch job doesn't complete within cfg.timeout seconds.
-    InferenceConfigError: If a tool cannot be sent through Vertex AI batch.
+    InferenceConfigError: If a tool cannot be sent through Vertex AI batch, or
+        if no Google Cloud project can be determined.
   """
   if not prompts:
     return []
@@ -1023,7 +1088,7 @@ def infer_batch(
     job = _poll_completion(client, job, cfg)
     logging.info("Batch job completed successfully.")
     results = _extract_from_file(
-        client, job, cfg, expected_count=len(batch_prompts)
+        client, job, cfg, expected_count=len(batch_prompts), project=project
     )
 
     # Map results back to original indices

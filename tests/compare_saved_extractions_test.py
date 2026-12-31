@@ -14,8 +14,8 @@
 
 """Tests for comparing saved LangExtract extractions."""
 
-from pathlib import Path
 import runpy
+from pathlib import Path
 import unittest
 
 from langextract.core import data

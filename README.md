@@ -410,6 +410,10 @@ For detailed installation, Docker setup, and examples, see [`examples/ollama/`](
 
 ## More Examples
 
+### Comparing Saved Extractions
+
+Compare two saved JSONL results for the same source documents to review added, removed, and changed extractions by character offsets, without calling a model again. See [the saved-extraction comparison example](examples/compare_saved_extractions.py).
+
 Additional examples of LangExtract in action:
 
 ### *Romeo and Juliet* Full Text Extraction

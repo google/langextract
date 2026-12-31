@@ -1229,7 +1229,10 @@ class GeneratorCliTest(_CreateProviderPluginTestBase):
 
     def _swap_destination(path):
       real_ensure(path)
-      path.symlink_to(victim)
+      try:
+        path.symlink_to(victim)
+      except OSError as e:
+        self.skipTest(f"symlinks unavailable on this platform: {e}")
 
     no_follow = platform_no_follow if use_no_follow else 0
     with mock.patch.object(

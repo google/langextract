@@ -95,6 +95,24 @@ ALIGNMENT_PARAM_KEYS: Final[frozenset[str]] = frozenset({
 # mostly invisible, such as zero-width spaces and byte order marks.
 _INVISIBLE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf"})
 
+# Typographic punctuation and its plain keyboard form. Documents often use the
+# first where models answer with the second, such as "patient\u2019s" and
+# "patient's". Used only to compare tokens, so intervals are not affected.
+_PLAIN_PUNCTUATION: Final[Mapping[int, str]] = str.maketrans({
+    "\u2018": "'",  # Left single quotation mark.
+    "\u2019": "'",  # Right single quotation mark, also the apostrophe.
+    "\u201a": "'",  # Single low-9 quotation mark.
+    "\u201c": '"',  # Left double quotation mark.
+    "\u201d": '"',  # Right double quotation mark.
+    "\u201e": '"',  # Double low-9 quotation mark.
+    "\u2010": "-",  # Hyphen.
+    "\u2011": "-",  # Non-breaking hyphen.
+    "\u2013": "-",  # En dash.
+    "\u2014": "-",  # Em dash.
+    "\u2212": "-",  # Minus sign.
+    "\u2026": "...",  # Horizontal ellipsis.
+})
+
 
 def _is_blank(text: str) -> bool:
   """Returns whether text has nothing to ground in the source.
@@ -1348,7 +1366,8 @@ def _tokenize_with_lowercase(
   """Extract and lowercase tokens from the input text into words.
 
   This function utilizes the tokenizer module to tokenize text and yields
-  lowercased words.
+  lowercased words. Typographic quotes, dashes, and ellipses are yielded in
+  their plain form, so that they compare equal to the ones models write.
 
   Args:
     text (str): The text to be tokenized.
@@ -1366,7 +1385,7 @@ def _tokenize_with_lowercase(
     start = token.char_interval.start_pos
     end = token.char_interval.end_pos
     token_str = original_text[start:end]
-    token_str = token_str.lower()
+    token_str = token_str.lower().translate(_PLAIN_PUNCTUATION)
     yield token_str
 
 

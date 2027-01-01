@@ -1732,6 +1732,97 @@ class AlignEntitiesTest(parameterized.TestCase):
       self.assertEqual(aligned_extraction_groups, expected_output)
 
 
+class TypographicPunctuationAlignmentTest(parameterized.TestCase):
+  """Plain punctuation from a model aligns to typographic source text."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="apostrophe",
+          source_text="The patient\u2019s mother is here.",
+          extraction_text="patient's mother",
+          expected_span="patient\u2019s mother",
+      ),
+      dict(
+          testcase_name="double_quotes",
+          source_text="She said \u201cI don\u2019t know\u201d and left.",
+          extraction_text='"I don\'t know"',
+          expected_span="\u201cI don\u2019t know\u201d",
+      ),
+      dict(
+          testcase_name="low_opening_quote",
+          source_text="Er sagte \u201eGuten Tag\u201c und ging.",
+          extraction_text='"Guten Tag"',
+          expected_span="\u201eGuten Tag\u201c",
+      ),
+      dict(
+          testcase_name="en_dash_range",
+          source_text="Give 10\u201320 mg daily.",
+          extraction_text="10-20 mg",
+          expected_span="10\u201320 mg",
+      ),
+      dict(
+          testcase_name="non_breaking_hyphen",
+          source_text="Tested for COVID\u201119 today.",
+          extraction_text="COVID-19",
+          expected_span="COVID\u201119",
+      ),
+      dict(
+          testcase_name="minus_sign",
+          source_text="Stored at \u221220 C overnight.",
+          extraction_text="-20 C",
+          expected_span="\u221220 C",
+      ),
+      dict(
+          testcase_name="ellipsis",
+          source_text="Well\u2026 maybe not.",
+          extraction_text="Well... maybe",
+          expected_span="Well\u2026 maybe",
+      ),
+      dict(
+          testcase_name="typographic_extraction_plain_source",
+          source_text="The patient's mother is here.",
+          extraction_text="patient\u2019s mother",
+          expected_span="patient's mother",
+      ),
+  )
+  def test_aligns_whole_extraction(
+      self, source_text, extraction_text, expected_span
+  ):
+    for tokenizer_impl in (
+        tokenizer.RegexTokenizer(),
+        tokenizer.UnicodeTokenizer(),
+    ):
+      with self.subTest(type(tokenizer_impl).__name__):
+        extraction = data.Extraction("span", extraction_text)
+
+        resolver_lib.WordAligner().align_extractions(
+            [[extraction]], source_text, tokenizer_impl=tokenizer_impl
+        )
+
+        self.assertIsNotNone(extraction.char_interval)
+        self.assertEqual(
+            source_text[
+                extraction.char_interval.start_pos : extraction.char_interval.end_pos
+            ],
+            expected_span,
+        )
+        self.assertIs(
+            extraction.alignment_status, data.AlignmentStatus.MATCH_EXACT
+        )
+        self.assertEqual(extraction.extraction_text, extraction_text)
+
+  def test_repeated_mentions_align_to_successive_occurrences(self):
+    source_text = "Ali\u2019s dog ran. Then Ali\u2019s dog slept."
+    extractions = [data.Extraction("pet", "Ali's dog") for _ in range(2)]
+
+    resolver_lib.WordAligner().align_extractions([extractions], source_text)
+
+    self.assertEqual(
+        [e.char_interval for e in extractions],
+        [data.CharInterval(0, 9), data.CharInterval(20, 29)],
+    )
+
+
 class ResolverTest(parameterized.TestCase):
   _TWO_MEDICATIONS_JSON_UNDELIMITED = textwrap.dedent(f"""\
       {{

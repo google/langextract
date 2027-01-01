@@ -320,6 +320,17 @@ def extract(
           },
       )
 
+    if max_workers is not None:
+      # Replace rather than mutate so the caller's ModelConfig is left
+      # untouched and stays reusable.
+      config = dataclasses.replace(
+          config,
+          provider_kwargs={
+              **(config.provider_kwargs or {}),
+              "max_workers": max_workers,
+          },
+      )
+
     language_model = factory.create_model(
         config=config,
         examples=prompt_template.examples if use_schema_constraints else None,

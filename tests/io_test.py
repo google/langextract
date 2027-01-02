@@ -152,6 +152,27 @@ class IoTest(unittest.TestCase):
     self.assertTrue(tracker.closed)
 
 
+
+  def test_download_text_from_url_handles_malformed_content_length(self):
+    for bad_header in ('', 'unknown', '100, 100', '-5'):
+      response = mock.MagicMock()
+      response.__enter__.return_value = response
+      response.__exit__.return_value = False
+      response.headers = {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Length': bad_header,
+      }
+      response.iter_content.return_value = [b'hello ', b'world']
+
+      with mock.patch(
+          'langextract.io.requests.get', return_value=response
+      ):
+        result = io.download_text_from_url(
+            'https://example.com/doc.txt', show_progress=False
+        )
+      self.assertEqual(result, 'hello world')
+
+
 def _load_csv(csv_text: str, delimiter: str = ',') -> list[data.Document]:
   with tempfile.TemporaryDirectory() as tmpdir:
     path = pathlib.Path(tmpdir) / 'input.csv'

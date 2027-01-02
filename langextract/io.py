@@ -307,7 +307,12 @@ def download_text_from_url(
         print(f"Warning: Content-Type '{content_type}' may not be text-based")
 
       # Get content length for progress bar
-      total_size = int(response.headers.get('Content-Length', 0))
+      try:
+        total_size = int(response.headers.get('Content-Length', 0))
+      except (TypeError, ValueError):
+        total_size = 0
+      if total_size < 0:
+        total_size = 0
 
       filename = url.split('/')[-1][:50]
 

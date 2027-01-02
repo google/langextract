@@ -151,8 +151,6 @@ class IoTest(unittest.TestCase):
     self.assertEqual(first.document_id, 'doc-1')
     self.assertTrue(tracker.closed)
 
-
-
   def test_download_text_from_url_handles_malformed_content_length(self):
     for bad_header in ('', 'unknown', '100, 100', '-5'):
       response = mock.MagicMock()
@@ -165,7 +163,7 @@ class IoTest(unittest.TestCase):
       response.iter_content.return_value = [b'hello ', b'world']
 
       with mock.patch(
-          'langextract.io.requests.get', return_value=response
+          'langextract.io.requests.get', autospec=True, return_value=response
       ):
         result = io.download_text_from_url(
             'https://example.com/doc.txt', show_progress=False

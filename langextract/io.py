@@ -311,8 +311,7 @@ def download_text_from_url(
         total_size = int(response.headers.get('Content-Length', 0))
       except (TypeError, ValueError):
         total_size = 0
-      if total_size < 0:
-        total_size = 0
+      total_size = max(total_size, 0)
 
       filename = url.split('/')[-1][:50]
 
